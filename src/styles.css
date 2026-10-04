@@ -1,0 +1,128 @@
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+}
+
+:root,
+[data-theme="dark"],
+.dark {
+  --radius: 0.9rem;
+  --background: #020617;
+  --foreground: #f8fafc;
+  --surface: #0a1128;
+  --surface-2: #101c3d;
+  --card: #0a1128;
+  --card-foreground: #f8fafc;
+  --popover: #0a1128;
+  --popover-foreground: #f8fafc;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #172554;
+  --secondary-foreground: #bfdbfe;
+  --muted: #0b152d;
+  --muted-foreground: #94a3b8;
+  --accent: #1e3a8a;
+  --accent-foreground: #eff6ff;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --success: #10b981;
+  --border: rgba(59, 130, 246, 0.22);
+  --input: #0b152d;
+  --ring: #3b82f6;
+  --gradient-hero: radial-gradient(900px 420px at 50% -10%, rgba(37, 99, 235, 0.25), transparent);
+  --shadow-card: 0 18px 40px -24px rgba(2, 6, 23, 0.95);
+  --shadow-glow: 0 0 0 1px rgba(37, 99, 235, 0.35), 0 20px 50px -28px rgba(37, 99, 235, 0.5);
+}
+
+[data-theme="light"],
+.light {
+  --radius: 0.9rem;
+  --background: #ffffff;
+  --foreground: #0c4a6e;
+  --surface: #f0f9ff;
+  --surface-2: #e0f2fe;
+  --card: #ffffff;
+  --card-foreground: #0c4a6e;
+  --popover: #ffffff;
+  --popover-foreground: #0c4a6e;
+  --primary: #0284c7;
+  --primary-foreground: #ffffff;
+  --secondary: #e0f2fe;
+  --secondary-foreground: #0369a1;
+  --muted: #f0f9ff;
+  --muted-foreground: #475569;
+  --accent: #bae6fd;
+  --accent-foreground: #0369a1;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --success: #059669;
+  --border: rgba(2, 132, 199, 0.22);
+  --input: #f0f9ff;
+  --ring: #0284c7;
+  --gradient-hero: radial-gradient(900px 420px at 50% -10%, rgba(14, 165, 233, 0.18), transparent);
+  --shadow-card: 0 10px 30px -15px rgba(2, 132, 199, 0.15), 0 2px 4px -1px rgba(15, 23, 42, 0.04);
+  --shadow-glow: 0 0 0 1px rgba(2, 132, 199, 0.35), 0 15px 35px -20px rgba(14, 165, 233, 0.4);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    background-image: var(--gradient-hero);
+    background-repeat: no-repeat;
+    font-family:
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
+  }
+}
+
+@utility card-surface {
+  background-color: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+@utility glow-ring {
+  box-shadow: var(--shadow-glow);
+}
