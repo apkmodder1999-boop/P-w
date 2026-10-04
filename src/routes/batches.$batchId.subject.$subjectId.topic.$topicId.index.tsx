@@ -10,7 +10,6 @@ import {
   Calendar,
   BookOpen,
   AlertCircle,
-  Terminal,
   RefreshCw,
   Eye,
 } from "lucide-react";
@@ -25,7 +24,6 @@ import {
   type ContentItem,
 } from "@/lib/api";
 import { Shell, PageTitle, Crumbs, Loading, ErrorBox, EmptyBox } from "@/components/shell";
-import { ApiInspectorButton, ApiInspectorModal } from "@/components/ApiInspectorModal";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const TABS: { key: ContentType; label: string }[] = [
@@ -70,7 +68,6 @@ function TopicPage() {
         ? "DppNotes"
         : "Videos";
   const [tab, setTab] = useState<ContentType>(initialTab);
-  const [isApiModalOpen, setIsApiModalOpen] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<{
     name: string;
     url: string;
@@ -111,9 +108,7 @@ function TopicPage() {
           { label: name ?? "Chapter" },
         ]}
       />
-      <PageTitle title={name ?? "Chapter"}>
-        <ApiInspectorButton onClick={() => setIsApiModalOpen(true)} itemCount={items.length} />
-      </PageTitle>
+      <PageTitle title={name ?? "Chapter"} />
 
       <div className="mb-6 flex flex-wrap gap-2">
         {TABS.map((t) => (
@@ -145,13 +140,6 @@ function TopicPage() {
             {(error as Error).message}
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            <button
-              onClick={() => setIsApiModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-surface-2"
-            >
-              <Terminal className="h-3.5 w-3.5 text-primary" />
-              Inspect Endpoint & Response
-            </button>
             <button
               onClick={() => window.location.reload()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/90"
@@ -225,18 +213,6 @@ function TopicPage() {
           </div>
         </DialogContent>
       </Dialog>
-
-      <ApiInspectorModal
-        isOpen={isApiModalOpen}
-        onClose={() => setIsApiModalOpen(false)}
-        batchId={batchId}
-        subjectId={subjectId}
-        topicId={topicId}
-        topicName={name}
-        currentTab={tab}
-        items={items}
-        isLoading={isLoading}
-      />
     </Shell>
   );
 }

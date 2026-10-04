@@ -12,9 +12,7 @@ async function handler({ request, params }: { request: Request; params: Record<s
   const splat = rawSplat.replace(/^radha\/?/, "");
   const incoming = new URL(request.url);
 
-  // Extract token from multiple potential sources
-  const envToken =
-    process.env["PW_TOKEN"] || process.env["AUTH_TOKEN"] || process.env["PW_AUTH_TOKEN"] || "";
+  // Extract token from client header or query parameter if provided
   const clientAuth = request.headers.get("authorization") || "";
   const queryToken = incoming.searchParams.get("token") || "";
 
@@ -23,8 +21,6 @@ async function handler({ request, params }: { request: Request; params: Record<s
     bearerToken = clientAuth.startsWith("Bearer ") ? clientAuth.slice(7).trim() : clientAuth.trim();
   } else if (queryToken) {
     bearerToken = queryToken.trim();
-  } else if (envToken) {
-    bearerToken = envToken.trim();
   }
 
   // Create clean search string without the token parameter

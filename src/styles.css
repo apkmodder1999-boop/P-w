@@ -126,3 +126,12 @@
 @utility glow-ring {
   box-shadow: var(--shadow-glow);
 }
+
+/* Suppress browser native download buttons in HTML5 video player */
+video::-internal-media-controls-download-button {
+  display: none !important;
+}
+
+video::-webkit-media-controls-download-button {
+  display: none !important;
+}
