@@ -48,7 +48,7 @@ function BatchPage() {
           {
             label: "Batches",
             to: (
-              <Link to="/" className="hover:text-sky-600 transition">
+              <Link to="/" className="hover:text-primary transition">
                 Batches
               </Link>
             ),
@@ -71,24 +71,24 @@ function BatchPage() {
       {!isLoading && !error && (
         <div className="space-y-6">
           {/* Subjects Toolbar */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-sky-100 pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border pb-4">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-100 text-sky-700">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <BookOpen className="h-4 w-4" />
               </span>
-              <span className="text-sm font-bold text-slate-800">
+              <span className="text-sm font-bold text-foreground">
                 Subjects Available ({allSubjects.length})
               </span>
             </div>
 
             {allSubjects.length > 3 && (
               <div className="relative w-full sm:w-64">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <input
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                   placeholder="Filter subjects…"
-                  className="w-full rounded-xl border border-sky-100 bg-white py-2 pl-9 pr-3 text-xs text-slate-800 placeholder:text-slate-400 shadow-xs focus:border-sky-300 focus:outline-none focus:ring-2 focus:ring-sky-100"
+                  className="w-full rounded-xl border border-border bg-surface py-2 pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground shadow-xs focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                 />
               </div>
             )}
@@ -113,7 +113,7 @@ function BatchPage() {
                   key={s._id}
                   to="/batches/$batchId/subject/$subjectId"
                   params={{ batchId, subjectId: s._id }}
-                  className="group card-surface flex items-center justify-between gap-4 p-4.5 bg-white transition hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md hover:shadow-sky-100"
+                  className="group card-surface flex items-center justify-between gap-4 p-4.5 transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md hover:shadow-primary/5"
                 >
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
                     {img ? (
@@ -121,33 +121,33 @@ function BatchPage() {
                         src={img}
                         alt={s.subject}
                         loading="lazy"
-                        className="h-13 w-13 rounded-xl object-cover bg-sky-50 flex-none border border-sky-100"
+                        className="h-13 w-13 rounded-xl object-cover bg-surface-2 flex-none border border-border"
                       />
                     ) : (
-                      <div className="grid h-13 w-13 flex-none place-items-center rounded-xl bg-gradient-to-br from-sky-50 to-sky-100 border border-sky-100 text-sky-700 font-bold text-base">
+                      <div className="grid h-13 w-13 flex-none place-items-center rounded-xl bg-primary/10 border border-primary/20 text-primary font-bold text-base">
                         {s.subject?.[0] ?? "S"}
                       </div>
                     )}
 
                     <div className="min-w-0 flex-1">
-                      <h2 className="truncate text-sm font-bold text-slate-900 group-hover:text-sky-600 transition">
+                      <h2 className="truncate text-sm font-bold text-foreground group-hover:text-primary transition">
                         {s.subject}
                       </h2>
                       {teacherName && (
-                        <p className="mt-1 flex items-center gap-1 truncate text-xs text-slate-500 font-medium">
-                          <User className="h-3 w-3 text-slate-400 flex-none" />
+                        <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground font-medium">
+                          <User className="h-3 w-3 text-muted-foreground flex-none" />
                           <span className="truncate">{teacherName}</span>
                         </p>
                       )}
                       {!teacherName && (
-                        <p className="mt-1 text-[11px] text-sky-600 font-medium">
+                        <p className="mt-1 text-[11px] text-primary font-medium">
                           Tap to view chapters
                         </p>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-sky-50 text-sky-600 transition group-hover:bg-sky-600 group-hover:text-white">
+                  <div className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-surface-2 text-muted-foreground transition group-hover:bg-primary group-hover:text-primary-foreground">
                     <ArrowRight className="h-4 w-4" />
                   </div>
                 </Link>
@@ -155,7 +155,7 @@ function BatchPage() {
             })}
           </div>
 
-          <div className="pt-8 border-t border-sky-100">
+          <div className="pt-8 border-t border-border">
             <BatchAnnouncements batchId={batchId} />
           </div>
         </div>

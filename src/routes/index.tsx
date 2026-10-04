@@ -70,8 +70,8 @@ function BatchesPage() {
 
   return (
     <Shell>
-      <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-sky-600">
-        <Sparkles className="h-3.5 w-3.5 text-sky-500" />
+      <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
+        <Sparkles className="h-3.5 w-3.5 text-primary" />
         <span>Study Ace Batches</span>
       </div>
       <PageTitle
@@ -79,14 +79,14 @@ function BatchesPage() {
         subtitle="Browse all completed and active batches, full lectures, notes, and DPPs."
       />
 
-      {/* Polished Search Bar with Sky Accent */}
+      {/* Polished Search Bar with Semantic Theming */}
       <div className="relative mb-6">
-        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search batches by name, class, faculty…"
-          className="w-full rounded-2xl border border-sky-100 bg-white py-3.5 pl-11 pr-4 text-sm text-slate-800 placeholder:text-slate-400 shadow-sm transition hover:border-sky-200 focus:border-sky-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-sky-100"
+          className="w-full rounded-2xl border border-border bg-surface py-3.5 pl-11 pr-4 text-sm text-foreground placeholder:text-muted-foreground shadow-sm transition hover:border-primary/40 focus:border-primary focus:bg-surface focus:outline-none focus:ring-4 focus:ring-primary/15"
         />
       </div>
 
@@ -95,10 +95,10 @@ function BatchesPage() {
       {!isLoading && !error && filtered.length === 0 && <EmptyBox message="No batches found." />}
 
       {!isLoading && !error && filtered.length > 0 && (
-        <div className="mb-4 flex items-center justify-between text-xs text-slate-500">
+        <div className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
           <span>
-            Showing <strong className="font-semibold text-slate-800">{batches.length}</strong> of{" "}
-            <strong className="font-semibold text-slate-800">
+            Showing <strong className="font-semibold text-foreground">{batches.length}</strong> of{" "}
+            <strong className="font-semibold text-foreground">
               {filtered.length.toLocaleString("en-IN")}
             </strong>{" "}
             batches
@@ -113,11 +113,11 @@ function BatchesPage() {
             key={b._id}
             to="/batches/$batchId"
             params={{ batchId: b._id }}
-            className="group card-surface flex flex-col justify-between overflow-hidden bg-white transition duration-200 hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md hover:shadow-sky-100"
+            className="group card-surface flex flex-col justify-between overflow-hidden transition duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md hover:shadow-primary/5"
           >
             <div>
               {b.previewImage ? (
-                <div className="relative h-44 w-full overflow-hidden bg-sky-50">
+                <div className="relative h-44 w-full overflow-hidden bg-surface-2">
                   <img
                     src={b.previewImage}
                     alt={`${b.name} batch cover`}
@@ -125,47 +125,47 @@ function BatchesPage() {
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-102"
                   />
                   {b.status && (
-                    <div className="absolute right-3 top-3 rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-bold text-sky-700 shadow-sm backdrop-blur-xs">
+                    <div className="absolute right-3 top-3 rounded-md bg-surface/90 px-2 py-0.5 text-[11px] font-bold text-primary shadow-sm backdrop-blur-xs border border-border/40">
                       {b.status}
                     </div>
                   )}
                 </div>
               ) : (
-                <div className="h-44 w-full bg-gradient-to-br from-sky-50 to-sky-100 flex items-center justify-center text-sky-600 font-bold text-xl">
+                <div className="h-44 w-full bg-gradient-to-br from-primary/10 to-primary/20 flex items-center justify-center text-primary font-bold text-xl border-b border-border">
                   {b.name.slice(0, 2).toUpperCase()}
                 </div>
               )}
 
               <div className="p-5">
                 {/* Clean unboxed metadata per Frontend Design Constitution */}
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
                   <span>{b.language ?? "Hinglish"}</span>
                   {b.class && (
                     <>
-                      <span className="text-slate-300">·</span>
+                      <span className="text-border">·</span>
                       <span>Class {b.class}</span>
                     </>
                   )}
                   {b.type && !b.class && (
                     <>
-                      <span className="text-slate-300">·</span>
+                      <span className="text-border">·</span>
                       <span>{(b.type ?? "").replace("_", " ")}</span>
                     </>
                   )}
                 </div>
 
-                <h2 className="text-base font-bold text-slate-900 group-hover:text-sky-600 transition leading-snug">
+                <h2 className="text-base font-bold text-foreground group-hover:text-primary transition leading-snug">
                   {b.name}
                 </h2>
 
                 {b.byName && (
-                  <p className="mt-1.5 line-clamp-2 text-xs text-slate-500 leading-relaxed">
+                  <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
                     {b.byName}
                   </p>
                 )}
 
                 {(b.startDate || b.endDate) && (
-                  <p className="mt-3 text-xs text-slate-400 font-medium">
+                  <p className="mt-3 text-xs text-muted-foreground font-medium">
                     {b.startDate ? formatBatchDate(b.startDate) : ""}
                     {b.endDate ? ` → ${formatBatchDate(b.endDate)}` : ""}
                   </p>
@@ -173,17 +173,17 @@ function BatchesPage() {
               </div>
             </div>
 
-            <div className="border-t border-sky-100/80 bg-sky-50/30 px-5 py-3.5 flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-600">
+            <div className="border-t border-border bg-surface-2/40 px-5 py-3.5 flex items-center justify-between">
+              <span className="text-xs font-semibold text-emerald-500">
                 {b.feeTotal ? (
-                  <span className="text-slate-400 line-through mr-1 font-normal">
+                  <span className="text-muted-foreground line-through mr-1 font-normal">
                     ₹{b.feeTotal?.toLocaleString("en-IN")}
                   </span>
                 ) : null}
                 FREE ACCESS
               </span>
 
-              <span className="inline-flex items-center gap-1 text-xs font-bold text-sky-600 group-hover:text-sky-700 transition">
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-primary group-hover:text-primary transition">
                 <span>Explore Batch</span>
                 <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
               </span>
@@ -197,7 +197,7 @@ function BatchesPage() {
           <button
             type="button"
             onClick={() => setVisible((v) => v + PAGE)}
-            className="inline-flex items-center justify-center rounded-xl border border-sky-200 bg-white px-6 py-3 text-xs font-bold text-sky-700 shadow-sm transition hover:bg-sky-50 hover:border-sky-300"
+            className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-6 py-3 text-xs font-bold text-foreground shadow-sm transition hover:bg-surface-2 hover:border-primary/50"
           >
             Load More Batches
           </button>
