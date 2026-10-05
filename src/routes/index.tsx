@@ -63,19 +63,7 @@ function BatchesPage() {
     const needle = query.trim().toLowerCase();
     const all = data ?? [];
     if (!needle) return all;
-    return all.filter((b) =>
-      (
-        b.name +
-        " " +
-        (b.byName ?? "") +
-        " " +
-        (b.class ? `Class ${b.class}` : "") +
-        " " +
-        (b.language ?? "")
-      )
-        .toLowerCase()
-        .includes(needle),
-    );
+    return all.filter((b) => (b.name + " " + (b.byName ?? "")).toLowerCase().includes(needle));
   }, [data, query]);
 
   const batches = filtered.slice(0, visible);

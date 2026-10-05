@@ -154,10 +154,9 @@ export async function fetchBatchAnnouncements(
   return [];
 }
 
-const BATCHES_CACHE_KEY = "pw_batches_cached_rarestudy_v2";
-const BATCHES_CACHE_TIME_KEY = "pw_batches_cached_time_rarestudy_v2";
+const BATCHES_CACHE_KEY = "pw_batches_cached_list_v1";
+const BATCHES_CACHE_TIME_KEY = "pw_batches_cached_time_v1";
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes cache
-export const RARESTUDY_BATCHES_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 
 // In-memory cache for instant route switches
 let memoryBatchesCache: Batch[] | null = null;
@@ -220,17 +219,15 @@ export function setStoredToken(token: string) {
 
 async function getJSON<T>(url: string): Promise<T> {
   const token = getStoredToken();
-  const requestHeaders: Record<string, string> = {
-    accept: "application/json",
-  };
+  const requestHeaders: Record<string, string> = {};
   if (token) {
     requestHeaders["authorization"] = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
   }
 
-  // 1. Same-origin server proxy first (reliable in all environments, iframes, and countries without ISP blocks)
+  // 1. Try same-origin server proxy first (ensures complete attachment keys without CORS/whitelist blocks)
   try {
     const proxyUrl = proxied(url);
-    const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 6000);
+    const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 10000);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -247,9 +244,9 @@ async function getJSON<T>(url: string): Promise<T> {
     if ((e as Error).message?.includes("Upstream server session expired")) throw e;
   }
 
-  // 2. Direct fetch fallback
+  // 2. Fallback to direct URL (only if not an auth failure)
   try {
-    const res = await fetchWithTimeout(url, { headers: requestHeaders }, 4500);
+    const res = await fetchWithTimeout(url, { headers: requestHeaders }, 10000);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -384,65 +381,12 @@ export function getBatchImageUrl(
   return undefined;
 }
 
-function extractClassFromName(name?: string): string | undefined {
-  if (!name) return undefined;
-  const match = name.match(/class\s*(\d+)/i);
-  return match ? match[1] : undefined;
-}
-
 /**
- * Fetch completed batches for the website.
- * Primary source: https://rarestudy.github.io/rarestudy/batches.json (full 13k+ Physics Wallah batches)
- * Fallback: Heroku proxy endpoint /v1/batches?page=1&limit=200
+ * Fetch completed batches for the website from primary proxy or backup.
+ * Endpoint: /v1/batches?page=1&limit=200
  */
 async function fetchBatchesFromNetwork(): Promise<Batch[]> {
-  // 1. Try primary source: rarestudy batches.json
-  try {
-    const res = await fetchWithTimeout(RARESTUDY_BATCHES_URL, {}, 12000);
-    if (res.ok) {
-      const json = (await res.json()) as {
-        success?: boolean;
-        batches?: RawBatchRecord[];
-        data?: RawBatchRecord[];
-      };
-      const rawList = Array.isArray(json)
-        ? json
-        : Array.isArray(json.batches)
-          ? json.batches
-          : Array.isArray(json.data)
-            ? json.data
-            : [];
-
-      if (rawList.length > 0) {
-        const list: Batch[] = rawList
-          .filter((b) => Boolean(b && (b._id || b.batch_id || b.name)))
-          .map((b) => ({
-            _id: String(b._id || b.batch_id || b.id),
-            name: String(b.name || "Untitled Batch"),
-            class: b.class ?? extractClassFromName(b.name),
-            slug: b.slug,
-            byName: b.byName ?? b.cohort ?? b.description ?? "",
-            startDate: b.startDate ?? b.start_date,
-            endDate: b.endDate ?? b.end_date,
-            language: b.language ?? b.medium ?? "Hinglish",
-            previewImage: getBatchImageUrl(b.previewImage) ?? b.photo ?? b.pngUrl,
-            feeTotal: typeof b.feeTotal === "number" ? b.feeTotal : undefined,
-            type: b.type ?? b.batch_type ?? (b.class ? `Class ${b.class}` : undefined),
-            status: b.status,
-            price: b.price,
-          }));
-
-        if (list.length > 0) {
-          saveBatchesToCache(list);
-          return list;
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("Failed to fetch rarestudy batches.json, trying fallback proxy...", err);
-  }
-
-  // 2. Fallback to Heroku proxy endpoint: /v1/batches?page=1&limit=200
+  // 1. Try primary Heroku proxy endpoint: /v1/batches?page=1&limit=200
   try {
     const res = await fetchWithTimeout(`${API_BASE}/v1/batches?page=1&limit=200`, {}, 8000);
     if (res.ok) {
@@ -457,7 +401,7 @@ async function fetchBatchesFromNetwork(): Promise<Batch[]> {
           .map((b) => ({
             _id: String(b._id || b.batch_id || b.id),
             name: String(b.name || "Untitled Batch"),
-            class: b.class ?? extractClassFromName(b.name),
+            class: b.class,
             slug: b.slug,
             byName: b.byName ?? b.cohort ?? b.description ?? "",
             startDate: b.startDate ?? b.start_date,
@@ -521,17 +465,6 @@ export async function fetchBatchSubjects(batchId: string): Promise<Subject[]> {
 
 /** Fetches full batch details and subjects */
 export async function fetchBatchDetails(batchId: string) {
-  // Prime memory cache if empty so batch metadata (name, previewImage, byName) is known
-  if (!memoryBatchesCache || memoryBatchesCache.length === 0) {
-    try {
-      await fetchBatches();
-    } catch {
-      // ignore
-    }
-  }
-
-  const knownBatch = memoryBatchesCache?.find((b) => b._id === batchId);
-
   // 1. Try /v1/{batchId}/details first
   try {
     const data = await getJSON<{
@@ -550,15 +483,7 @@ export async function fetchBatchDetails(batchId: string) {
           subject: s.subject || s.subjectName || "Subject",
         }));
       }
-      return {
-        ...batch,
-        name: batch.name || knownBatch?.name || "Batch Subjects",
-        byName: batch.byName || knownBatch?.byName,
-        previewImage: batch.previewImage || knownBatch?.previewImage,
-        startDate: batch.startDate || knownBatch?.startDate,
-        endDate: batch.endDate || knownBatch?.endDate,
-        language: batch.language || knownBatch?.language,
-      };
+      return batch;
     }
   } catch {
     // Fall through to direct subjects fetch
@@ -568,12 +493,7 @@ export async function fetchBatchDetails(batchId: string) {
   const subjects = await fetchBatchSubjects(batchId);
   return {
     _id: batchId,
-    name: knownBatch?.name || "Batch Subjects",
-    byName: knownBatch?.byName,
-    previewImage: knownBatch?.previewImage,
-    startDate: knownBatch?.startDate,
-    endDate: knownBatch?.endDate,
-    language: knownBatch?.language,
+    name: "Batch",
     subjects,
   };
 }
@@ -829,50 +749,38 @@ export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
  */
 export async function fetchVideoById(videoId: string): Promise<VideoDetails | null> {
   if (!videoId) return null;
-  // 1. Local same-origin video proxy first (server-side, ultra-fast, no ISP block)
   try {
-    const res = await fetchWithTimeout(`${VIDEO_DETAILS_URL}?childId=${videoId}`, {}, 4500);
-    if (res.ok) {
-      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-      if (json?.data?.videoUrl) {
-        const vid = { ...json.data };
-        if (vid.videoUrl) {
-          vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
-        }
-        return vid;
-      }
-    }
-  } catch {
-    /* fallback to direct API */
-  }
-
-  // 2. Direct Heroku fallback
-  try {
-    const res = await fetchWithTimeout(
+    const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
       `${API_BASE}/v1/videos/${videoId}`,
-      {
-        headers: { accept: "application/json" },
-      },
-      3000,
     );
-    if (res.ok) {
-      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-      if (
-        json?.data &&
-        ((json.data._id && json.data._id.trim()) ||
-          (json.data.videoUrl && json.data.videoUrl.trim()))
-      ) {
-        const vid = { ...json.data };
-        if (vid.videoUrl) {
-          vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
-        }
-        return vid;
+    if (
+      res?.data &&
+      ((res.data._id && res.data._id.trim()) || (res.data.videoUrl && res.data.videoUrl.trim()))
+    ) {
+      const vid = { ...res.data };
+      if (vid.videoUrl) {
+        vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
       }
+      return vid;
     }
   } catch {
-    // ignore
+    /* fallback to local proxy */
+    try {
+      const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${videoId}`);
+      if (res.ok) {
+        const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
+        if (json?.data?.videoUrl) {
+          const vid = { ...json.data };
+          if (vid.videoUrl) {
+            vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+          }
+          return vid;
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
-
   return null;
 }
 

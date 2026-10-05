@@ -17,7 +17,7 @@ async function handler({ request }: { request: Request }) {
   // 1. Try Heroku /v1/videos/{childId} first
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500);
+    const timeout = setTimeout(() => controller.abort(), 10000);
     const res = await fetch(`${HEROKU_UPSTREAM}/v1/videos/${childId}`, {
       signal: controller.signal,
       headers: {
