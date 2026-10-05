@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
   FileText,
@@ -77,6 +77,7 @@ function TopicPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["content", batchId, subjectId, topicId, tab, slug],
     queryFn: () => fetchTopicContent(batchId, subjectId, tab, topicId, name, slug),
+    staleTime: 10 * 60 * 1000,
   });
 
   const items = data ?? [];
@@ -228,13 +229,21 @@ function VideoRow({
   subjectId: string;
   topicId: string;
 }) {
+  const queryClient = useQueryClient();
   const thumb = item.videoDetails?.image;
+
+  const preseedCache = () => {
+    queryClient.setQueryData(["lecture-item", batchId, subjectId, topicId, item._id], item);
+  };
 
   return (
     <div className="card-surface group flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3 transition hover:bg-surface-2">
       <Link
         to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
         params={{ batchId, subjectId, topicId, lectureId: item._id }}
+        onMouseEnter={preseedCache}
+        onTouchStart={preseedCache}
+        onClick={preseedCache}
         className="flex items-center gap-4 min-w-0 flex-1"
       >
         {thumb ? (

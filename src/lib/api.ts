@@ -220,15 +220,17 @@ export function setStoredToken(token: string) {
 
 async function getJSON<T>(url: string): Promise<T> {
   const token = getStoredToken();
-  const requestHeaders: Record<string, string> = {};
+  const requestHeaders: Record<string, string> = {
+    accept: "application/json",
+  };
   if (token) {
     requestHeaders["authorization"] = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
   }
 
-  // 1. Try same-origin server proxy first (ensures complete attachment keys without CORS/whitelist blocks)
+  // 1. Same-origin server proxy first (reliable in all environments, iframes, and countries without ISP blocks)
   try {
     const proxyUrl = proxied(url);
-    const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 10000);
+    const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 6000);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -245,9 +247,9 @@ async function getJSON<T>(url: string): Promise<T> {
     if ((e as Error).message?.includes("Upstream server session expired")) throw e;
   }
 
-  // 2. Fallback to direct URL (only if not an auth failure)
+  // 2. Direct fetch fallback
   try {
-    const res = await fetchWithTimeout(url, { headers: requestHeaders }, 10000);
+    const res = await fetchWithTimeout(url, { headers: requestHeaders }, 4500);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -827,38 +829,50 @@ export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
  */
 export async function fetchVideoById(videoId: string): Promise<VideoDetails | null> {
   if (!videoId) return null;
+  // 1. Local same-origin video proxy first (server-side, ultra-fast, no ISP block)
   try {
-    const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
-      `${API_BASE}/v1/videos/${videoId}`,
-    );
-    if (
-      res?.data &&
-      ((res.data._id && res.data._id.trim()) || (res.data.videoUrl && res.data.videoUrl.trim()))
-    ) {
-      const vid = { ...res.data };
-      if (vid.videoUrl) {
-        vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+    const res = await fetchWithTimeout(`${VIDEO_DETAILS_URL}?childId=${videoId}`, {}, 4500);
+    if (res.ok) {
+      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
+      if (json?.data?.videoUrl) {
+        const vid = { ...json.data };
+        if (vid.videoUrl) {
+          vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+        }
+        return vid;
       }
-      return vid;
     }
   } catch {
-    /* fallback to local proxy */
-    try {
-      const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${videoId}`);
-      if (res.ok) {
-        const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-        if (json?.data?.videoUrl) {
-          const vid = { ...json.data };
-          if (vid.videoUrl) {
-            vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
-          }
-          return vid;
-        }
-      }
-    } catch {
-      // ignore
-    }
+    /* fallback to direct API */
   }
+
+  // 2. Direct Heroku fallback
+  try {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/v1/videos/${videoId}`,
+      {
+        headers: { accept: "application/json" },
+      },
+      3000,
+    );
+    if (res.ok) {
+      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
+      if (
+        json?.data &&
+        ((json.data._id && json.data._id.trim()) ||
+          (json.data.videoUrl && json.data.videoUrl.trim()))
+      ) {
+        const vid = { ...json.data };
+        if (vid.videoUrl) {
+          vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+        }
+        return vid;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   return null;
 }
 

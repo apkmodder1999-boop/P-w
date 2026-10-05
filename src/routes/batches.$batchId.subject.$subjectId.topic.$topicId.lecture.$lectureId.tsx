@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import {
@@ -51,77 +51,118 @@ export const Route = createFileRoute(
 
 function LecturePage() {
   const { batchId, subjectId, topicId, lectureId } = Route.useParams();
+  const queryClient = useQueryClient();
 
-  // 1. Fetch item from content pages
+  // 1. Fetch item from content pages (check existing cache for instant 0ms render!)
   const {
     data: itemData,
     isLoading: itemLoading,
     error: itemError,
   } = useQuery({
     queryKey: ["lecture-item", batchId, subjectId, topicId, lectureId],
-    queryFn: async () => {
-      const pages = await Promise.all([
-        fetchContent(batchId, subjectId, "Videos", topicId, 1),
-        fetchContent(batchId, subjectId, "Videos", topicId, 2),
-        fetchContent(batchId, subjectId, "Videos", undefined, 1),
+    initialData: () => {
+      // 1. Check direct query cache for this lecture
+      const cachedDirect = queryClient.getQueryData<ContentItem>([
+        "lecture-item",
+        batchId,
+        subjectId,
+        topicId,
+        lectureId,
       ]);
-      const all = pages.flat();
-      let found = all.find((i) => i._id === lectureId);
-      if (!found) {
-        const dpp = await fetchContent(batchId, subjectId, "DppNotes", topicId, 1);
-        found = dpp.find((i) => i._id === lectureId);
+      if (cachedDirect) return cachedDirect;
+
+      // 2. Check cached topic content lists
+      const cachedQueries = queryClient.getQueriesData<ContentItem[]>({
+        queryKey: ["content", batchId, subjectId, topicId],
+      });
+      for (const [, list] of cachedQueries) {
+        if (Array.isArray(list)) {
+          const match = list.find((i) => i._id === lectureId);
+          if (match) return match;
+        }
       }
-      return found ?? null;
+      return undefined;
     },
+    queryFn: async () => {
+      // Check cached content queries first
+      const cachedQueries = queryClient.getQueriesData<ContentItem[]>({
+        queryKey: ["content", batchId, subjectId, topicId],
+      });
+      for (const [, list] of cachedQueries) {
+        if (Array.isArray(list)) {
+          const match = list.find((i) => i._id === lectureId);
+          if (match) return match;
+        }
+      }
+
+      // Fast single-page fetch for this topic's videos
+      const videos = await fetchContent(batchId, subjectId, "Videos", topicId, 1);
+      const found = videos.find((i) => i._id === lectureId);
+      if (found) return found;
+
+      // Fast fallback to DPPs
+      const dpp = await fetchContent(batchId, subjectId, "DppNotes", topicId, 1);
+      const dppFound = dpp.find((i) => i._id === lectureId);
+      if (dppFound) return dppFound;
+
+      return null;
+    },
+    staleTime: 15 * 60 * 1000,
   });
 
-  // 2. Query direct S3 MP4 stream from Heroku proxy: /v1/videos/{id}
+  const isDirectMp4 = (url?: string) =>
+    Boolean(url && (url.includes(".mp4") || url.includes("/stream/")));
+  const hasDirectMp4Stream =
+    isDirectMp4(itemData?.videoDetails?.videoUrl) || isDirectMp4(itemData?.url);
+
+  // 2. Query direct S3 MP4 stream using the primary videoDetails._id
   const { data: videoData, isLoading: videoLoading } = useQuery({
     queryKey: ["lecture-video-stream", lectureId, itemData?.videoDetails?._id],
     queryFn: async () => {
-      // 1. Try itemData.videoDetails._id or id if available
-      const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id;
-      if (nestedId) {
-        const vNested = await fetchVideoById(nestedId);
-        if (vNested?.videoUrl) return vNested;
-      }
-
-      // 2. Try lectureId
-      const vDirect = await fetchVideoById(lectureId);
-      if (vDirect?.videoUrl) return vDirect;
-
-      // 3. Try videoId extracted from itemData?.url or itemData?.videoDetails?.videoUrl
-      const extractedId =
-        extractVideoId(itemData?.url) || extractVideoId(itemData?.videoDetails?.videoUrl);
-      if (extractedId && extractedId !== lectureId && extractedId !== nestedId) {
-        const vExtracted = await fetchVideoById(extractedId);
-        if (vExtracted?.videoUrl) return vExtracted;
-      }
-
-      // 4. Fallback to resolvePlayback
-      const playback = await resolvePlayback(
-        batchId,
-        subjectId,
-        lectureId,
-        itemData?.videoDetails?.videoUrl || itemData?.url,
-      );
-      if (playback?.src) {
+      // 1. If itemData already has a direct MP4 stream, return it immediately
+      if (hasDirectMp4Stream) {
         return {
           _id: lectureId,
-          videoUrl: playback.src,
-          name: itemData?.topic || itemData?.name,
+          videoUrl: itemData?.videoDetails?.videoUrl || itemData?.url,
+          name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
           duration: itemData?.videoDetails?.duration,
           image: itemData?.videoDetails?.image,
+        };
+      }
+
+      // 2. The primary real video ID is itemData.videoDetails._id
+      const targetId = itemData?.videoDetails?._id || itemData?.videoDetails?.id || lectureId;
+      if (targetId) {
+        const v = await fetchVideoById(targetId);
+        if (v?.videoUrl) return v;
+      }
+
+      // 3. Fallback to lectureId if different
+      if (lectureId && lectureId !== targetId) {
+        const v = await fetchVideoById(lectureId);
+        if (v?.videoUrl) return v;
+      }
+
+      // 4. Fallback if itemData has a URL
+      if (itemData?.url || itemData?.videoDetails?.videoUrl) {
+        return {
+          _id: lectureId,
+          videoUrl: itemData.videoDetails?.videoUrl || itemData.url,
+          name: itemData.videoDetails?.name || itemData.topic || itemData.name,
+          duration: itemData.videoDetails?.duration,
+          image: itemData.videoDetails?.image,
         };
       }
 
       return null;
     },
     enabled: !itemLoading,
+    staleTime: 30 * 60 * 1000,
   });
 
-  // Show loading while either item or video stream is resolving
-  const isLoading = itemLoading || (Boolean(itemData?.videoDetails?._id) && videoLoading);
+  const resolvedStreamUrl =
+    videoData?.videoUrl || itemData?.videoDetails?.videoUrl || itemData?.url;
+  const isLoading = itemLoading || (!resolvedStreamUrl && videoLoading);
 
   return (
     <Shell>
@@ -270,7 +311,8 @@ function LecturePlayerView({
 
     // Handle direct MP4 playback
     if (isDirectMp4 || streamUrl.endsWith(".mp4")) {
-      video.src = streamUrl;
+      const proxiedMp4 = streamUrl.startsWith("http") ? proxyStream(streamUrl) : streamUrl;
+      video.src = proxiedMp4;
       video.load();
       setQualityLevels([
         { label: "Auto (Original)", height: 9999, index: -1 },
@@ -294,6 +336,22 @@ function LecturePlayerView({
         capLevelToPlayerSize: false,
       });
       hlsRef.current = hls;
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              hls.recoverMediaError();
+              break;
+            default:
+              hls.destroy();
+              break;
+          }
+        }
+      });
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         if (data.levels && data.levels.length > 0) {
@@ -346,7 +404,8 @@ function LecturePlayerView({
         { label: "480p", height: 480, index: 480 },
       ]);
     } else {
-      video.src = streamUrl;
+      const finalSrc = streamUrl.startsWith("http") ? proxyStream(streamUrl) : streamUrl;
+      video.src = finalSrc;
       video.load();
     }
   }, [streamUrl, isDirectMp4]);
