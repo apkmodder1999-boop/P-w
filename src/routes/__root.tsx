@@ -78,12 +78,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "PHYSICS WALLAH" },
+      { title: "PHYSICS WALLAH PW by LEARN TOPPER" },
       { name: "description", content: "Free batches, lectures, notes and DPPs by Learn Topper." },
-      { property: "og:title", content: "PHYSICS WALLAH" },
+      { property: "og:title", content: "PHYSICS WALLAH PW by LEARN TOPPER" },
       { property: "og:description", content: "Free batches, lectures, notes and DPPs." },
       { property: "og:type", content: "website" },
-      { property: "og:site_name", content: "Learn Topper" },
+      { property: "og:site_name", content: "PHYSICS WALLAH PW by LEARN TOPPER" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [

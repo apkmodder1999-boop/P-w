@@ -8,17 +8,17 @@ import { Shell, PageTitle, Loading, ErrorBox, EmptyBox } from "@/components/shel
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Study Ace — Premium Batches, Lectures & Study Material" },
+      { title: "PHYSICS WALLAH PW by LEARN TOPPER" },
       {
         name: "description",
         content:
-          "Browse study batches, stream video lectures, and download chapter notes and DPPs instantly.",
+          "Browse study batches, stream video lectures, and access chapter notes and DPPs instantly.",
       },
-      { property: "og:title", content: "Study Ace — Premium Batches, Lectures & Study Material" },
+      { property: "og:title", content: "PHYSICS WALLAH PW by LEARN TOPPER" },
       {
         property: "og:description",
         content:
-          "Browse study batches, stream video lectures, and download chapter notes and DPPs instantly.",
+          "Browse study batches, stream video lectures, and access chapter notes and DPPs instantly.",
       },
     ],
   }),
@@ -63,7 +63,19 @@ function BatchesPage() {
     const needle = query.trim().toLowerCase();
     const all = data ?? [];
     if (!needle) return all;
-    return all.filter((b) => (b.name + " " + (b.byName ?? "")).toLowerCase().includes(needle));
+    return all.filter((b) =>
+      (
+        b.name +
+        " " +
+        (b.byName ?? "") +
+        " " +
+        (b.class ? `Class ${b.class}` : "") +
+        " " +
+        (b.language ?? "")
+      )
+        .toLowerCase()
+        .includes(needle),
+    );
   }, [data, query]);
 
   const batches = filtered.slice(0, visible);
@@ -72,7 +84,7 @@ function BatchesPage() {
     <Shell>
       <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
         <Sparkles className="h-3.5 w-3.5 text-primary" />
-        <span>Study Ace Batches</span>
+        <span>PHYSICS WALLAH PW by LEARN TOPPER</span>
       </div>
       <PageTitle
         title="Explore Batches"

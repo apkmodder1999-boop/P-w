@@ -9,12 +9,12 @@ import { BookOpen, Search, ArrowRight, User } from "lucide-react";
 export const Route = createFileRoute("/batches/$batchId/")({
   head: () => ({
     meta: [
-      { title: "Batch Subjects — Study Ace" },
+      { title: "Batch Subjects — PHYSICS WALLAH PW by LEARN TOPPER" },
       {
         name: "description",
         content: "Explore all subjects, chapters, lectures, and DPP materials inside this batch.",
       },
-      { property: "og:title", content: "Batch Subjects — Study Ace" },
+      { property: "og:title", content: "Batch Subjects — PHYSICS WALLAH PW by LEARN TOPPER" },
       {
         property: "og:description",
         content: "Explore all subjects, chapters, lectures, and DPP materials inside this batch.",
