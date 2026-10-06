@@ -264,10 +264,10 @@ function LecturePlayerView({
 
   // Resolve and normalize stream URL through Heroku proxy:
   // e.g. https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/{uuid}/video.mp4
-  const rawCandidate =
+  const rawStreamUrl =
     videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 
-  const streamUrl = rawCandidate ? normalizeVideoUrl(rawCandidate) : undefined;
+  const streamUrl = rawStreamUrl ? normalizeVideoUrl(rawStreamUrl) : undefined;
 
   const isDirectMp4 = Boolean(
     streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
