@@ -228,20 +228,25 @@ function VideoRow({
   subjectId: string;
   topicId: string;
 }) {
-  const thumb = item.videoDetails?.image;
+  const videoId = item.videoDetails?._id || item.videoDetails?.id || item._id || item.id;
+  const thumb = item.videoDetails?.image || item.image;
+  const title = item.videoDetails?.name || item.topic || item.name || "Lecture Video";
+  const duration = item.videoDetails?.duration || item.duration;
+  const status = item.videoDetails?.status || item.status;
 
   return (
     <div className="card-surface group flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3 transition hover:bg-surface-2">
       <Link
         to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
         params={{ batchId, subjectId, topicId, lectureId: item._id }}
+        search={{ videoId }}
         className="flex items-center gap-4 min-w-0 flex-1"
       >
         {thumb ? (
           <div className="relative h-20 w-32 flex-none overflow-hidden rounded-lg">
             <img
               src={thumb}
-              alt={item.topic ?? "Lecture"}
+              alt={title}
               loading="lazy"
               className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
             />
@@ -256,11 +261,11 @@ function VideoRow({
         )}
         <div className="min-w-0 flex-1">
           <h2 className="line-clamp-2 text-sm font-semibold transition group-hover:text-primary">
-            {item.topic ?? item.videoDetails?.name ?? item.name}
+            {title}
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {item.videoDetails?.duration && <span>{item.videoDetails.duration}</span>}
-            {item.status && !item.videoDetails?.duration && <span>{item.status}</span>}
+            {duration && <span>{duration}</span>}
+            {status && !duration && <span>{status}</span>}
             {item.startTime && <span>· {new Date(item.startTime).toLocaleDateString()}</span>}
             <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
               HD Video
@@ -273,6 +278,7 @@ function VideoRow({
         <Link
           to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
           params={{ batchId, subjectId, topicId, lectureId: item._id }}
+          search={{ videoId }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow transition hover:bg-primary/90"
         >
           <Play className="h-3 w-3 fill-current" />

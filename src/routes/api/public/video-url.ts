@@ -39,8 +39,14 @@ async function handler({ request }: { request: Request }) {
         };
       };
       if (body?.data?.videoUrl) {
-        // Rewrite a.pimaxer.in to the required Heroku proxy base
-        const cleanVideoUrl = body.data.videoUrl.replace("https://a.pimaxer.in", HEROKU_UPSTREAM);
+        // Rewrite a.pimaxer.in to the required Heroku proxy base:
+        // https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/{uuid}/video.mp4
+        const rawUrl = body.data.videoUrl;
+        const cleanVideoUrl = rawUrl
+          .replace(/^https?:\/\/a\.pimaxer\.in/i, HEROKU_UPSTREAM)
+          .replace(/^\/\/a\.pimaxer\.in/i, HEROKU_UPSTREAM)
+          .replace(/a\.pimaxer\.in/gi, "pw-api-proxy-v1-dc90b930c4fa.herokuapp.com");
+
         return json(
           {
             success: true,

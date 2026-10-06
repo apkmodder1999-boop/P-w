@@ -20,11 +20,13 @@ import {
   fetchContent,
   fetchVideoById,
   itemAttachments,
+  normalizeVideoUrl,
   proxyStream,
   resolvePlayback,
   extractVideoId,
   youtubeId,
   type ContentItem,
+  type VideoDetails,
 } from "@/lib/api";
 import { Shell, Crumbs, ErrorBox } from "@/components/shell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -32,6 +34,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 export const Route = createFileRoute(
   "/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId",
 )({
+  validateSearch: (search: Record<string, unknown>) => ({
+    videoId: typeof search["videoId"] === "string" ? (search["videoId"] as string) : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "Watch lecture — PHYSICS WALLAH" },
@@ -51,6 +56,7 @@ export const Route = createFileRoute(
 
 function LecturePage() {
   const { batchId, subjectId, topicId, lectureId } = Route.useParams();
+  const { videoId: searchVideoId } = Route.useSearch();
 
   // 1. Fetch item from content pages
   const {
@@ -58,7 +64,7 @@ function LecturePage() {
     isLoading: itemLoading,
     error: itemError,
   } = useQuery({
-    queryKey: ["lecture-item", batchId, subjectId, topicId, lectureId],
+    queryKey: ["lecture-item", batchId, subjectId, topicId, lectureId, searchVideoId],
     queryFn: async () => {
       const pages = await Promise.all([
         fetchContent(batchId, subjectId, "Videos", topicId, 1),
@@ -66,62 +72,109 @@ function LecturePage() {
         fetchContent(batchId, subjectId, "Videos", undefined, 1),
       ]);
       const all = pages.flat();
-      let found = all.find((i) => i._id === lectureId);
+      let found = all.find(
+        (i) =>
+          i._id === lectureId ||
+          i.id === lectureId ||
+          i.videoDetails?._id === lectureId ||
+          i.videoDetails?.id === lectureId ||
+          (searchVideoId &&
+            (i.videoDetails?._id === searchVideoId ||
+              i.videoDetails?.id === searchVideoId ||
+              i._id === searchVideoId ||
+              i.id === searchVideoId)),
+      );
       if (!found) {
         const dpp = await fetchContent(batchId, subjectId, "DppNotes", topicId, 1);
-        found = dpp.find((i) => i._id === lectureId);
+        found = dpp.find(
+          (i) =>
+            i._id === lectureId ||
+            i.id === lectureId ||
+            i.videoDetails?._id === lectureId ||
+            i.videoDetails?.id === lectureId ||
+            (searchVideoId &&
+              (i.videoDetails?._id === searchVideoId ||
+                i.videoDetails?.id === searchVideoId ||
+                i._id === searchVideoId ||
+                i.id === searchVideoId)),
+        );
       }
       return found ?? null;
     },
   });
 
-  // 2. Query direct S3 MP4 stream from Heroku proxy: /v1/videos/{id}
-  const { data: videoData, isLoading: videoLoading } = useQuery({
-    queryKey: ["lecture-video-stream", lectureId, itemData?.videoDetails?._id],
+  // 2. Query direct S3 MP4 stream from Heroku proxy: /v1/videos/{videoId}
+  // Immediately replaces a.pimaxer.in with pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
+  const {
+    data: videoData,
+    isLoading: videoLoading,
+    refetch: refetchVideo,
+  } = useQuery({
+    queryKey: [
+      "lecture-video-stream",
+      lectureId,
+      searchVideoId,
+      itemData?.videoDetails?._id,
+      itemData?.videoDetails?.id,
+    ],
     queryFn: async () => {
-      // 1. Try itemData.videoDetails._id or id if available
+      // 1. If explicit videoId passed in search params, query immediately
+      if (searchVideoId && searchVideoId.trim()) {
+        const v = await fetchVideoById(searchVideoId.trim());
+        if (v?.videoUrl) return v;
+      }
+
+      // 2. Try nested videoDetails ID from itemData
       const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id;
-      if (nestedId) {
+      if (nestedId && nestedId !== searchVideoId) {
         const vNested = await fetchVideoById(nestedId);
         if (vNested?.videoUrl) return vNested;
       }
 
-      // 2. Try lectureId
-      const vDirect = await fetchVideoById(lectureId);
-      if (vDirect?.videoUrl) return vDirect;
+      // 3. Try lectureId directly (if it's a video ID)
+      if (lectureId && lectureId !== searchVideoId && lectureId !== nestedId) {
+        const vDirect = await fetchVideoById(lectureId);
+        if (vDirect?.videoUrl) return vDirect;
+      }
 
-      // 3. Try videoId extracted from itemData?.url or itemData?.videoDetails?.videoUrl
+      // 4. Try videoId extracted from any stream or manifest URL
       const extractedId =
-        extractVideoId(itemData?.url) || extractVideoId(itemData?.videoDetails?.videoUrl);
-      if (extractedId && extractedId !== lectureId && extractedId !== nestedId) {
+        extractVideoId(itemData?.url) ||
+        extractVideoId(itemData?.videoDetails?.videoUrl) ||
+        extractVideoId(itemData?.videoUrl);
+      if (
+        extractedId &&
+        extractedId !== lectureId &&
+        extractedId !== nestedId &&
+        extractedId !== searchVideoId
+      ) {
         const vExtracted = await fetchVideoById(extractedId);
         if (vExtracted?.videoUrl) return vExtracted;
       }
 
-      // 4. Fallback to resolvePlayback
+      // 5. Fallback to resolvePlayback
       const playback = await resolvePlayback(
         batchId,
         subjectId,
-        lectureId,
-        itemData?.videoDetails?.videoUrl || itemData?.url,
+        nestedId || lectureId,
+        itemData?.videoDetails?.videoUrl || itemData?.videoUrl || itemData?.url,
       );
       if (playback?.src) {
         return {
-          _id: lectureId,
+          _id: nestedId || lectureId,
           videoUrl: playback.src,
-          name: itemData?.topic || itemData?.name,
-          duration: itemData?.videoDetails?.duration,
-          image: itemData?.videoDetails?.image,
+          name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
+          duration: itemData?.videoDetails?.duration || itemData?.duration,
+          image: itemData?.videoDetails?.image || itemData?.image,
         };
       }
 
       return null;
     },
-    enabled: !itemLoading,
   });
 
-  // Show loading while either item or video stream is resolving
-  const isLoading = itemLoading || (Boolean(itemData?.videoDetails?._id) && videoLoading);
+  // Only show full loader if neither videoData nor itemData is ready yet
+  const isLoading = !videoData && !itemData && (itemLoading || videoLoading);
 
   return (
     <Shell>
@@ -162,7 +215,7 @@ function LecturePage() {
         </div>
       )}
 
-      {itemError && !isLoading && <ErrorBox message={(itemError as Error).message} />}
+      {itemError && !isLoading && !videoData && <ErrorBox message={(itemError as Error).message} />}
 
       {!isLoading && (
         <LecturePlayerView
@@ -172,6 +225,7 @@ function LecturePage() {
           subjectId={subjectId}
           topicId={topicId}
           lectureId={lectureId}
+          onRetryStream={() => refetchVideo()}
         />
       )}
     </Shell>
@@ -190,42 +244,30 @@ function LecturePlayerView({
   batchId,
   subjectId,
   topicId,
+  onRetryStream,
 }: {
   item: ContentItem;
-  videoData:
-    | {
-        videoUrl?: string | undefined;
-        name?: string | undefined;
-        image?: string | undefined;
-        duration?: string | undefined;
-        types?: string[] | undefined;
-      }
-    | null
-    | undefined;
+  videoData: VideoDetails | null | undefined;
   batchId: string;
   subjectId: string;
   topicId: string;
   lectureId: string;
+  onRetryStream?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const files = itemAttachments(item);
   const title =
-    videoData?.name || item.topic || item.videoDetails?.name || item.name || "Lecture Video";
-  const duration = videoData?.duration || item.videoDetails?.duration;
-  const thumb = videoData?.image || item.videoDetails?.image;
+    videoData?.name || item.videoDetails?.name || item.topic || item.name || "Lecture Video";
+  const duration = videoData?.duration || item.videoDetails?.duration || item.duration;
+  const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
-  // Resolve best stream URL
-  const rawStreamUrl =
-    videoData?.videoUrl ||
-    (item.videoDetails?.videoUrl?.includes(".mp4")
-      ? item.videoDetails.videoUrl.replace("https://a.pimaxer.in", API_BASE)
-      : undefined) ||
-    item.url;
+  // Resolve and normalize stream URL through Heroku proxy:
+  // e.g. https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/{uuid}/video.mp4
+  const rawCandidate =
+    videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 
-  const streamUrl = rawStreamUrl
-    ? rawStreamUrl.replace("https://a.pimaxer.in", API_BASE)
-    : undefined;
+  const streamUrl = rawCandidate ? normalizeVideoUrl(rawCandidate) : undefined;
 
   const isDirectMp4 = Boolean(
     streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
@@ -545,13 +587,25 @@ function LecturePlayerView({
             {item.status === "SCHEDULED" ||
             (item.startTime && new Date(item.startTime).getTime() > Date.now())
               ? "Lecture Scheduled"
-              : "Lecture Processing"}
+              : "Lecture Stream Loading / Processing"}
           </h2>
           <p className="mt-1 text-xs text-muted-foreground max-w-sm mx-auto">
             {item.startTime
               ? `Scheduled for ${new Date(item.startTime).toLocaleDateString()} at ${new Date(item.startTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
-              : "This lecture stream will be ready once the video session finishes processing."}
+              : "Fetching direct video stream from proxy or preparing playback resources."}
           </p>
+          {onRetryStream && (
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={onRetryStream}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>Retry Video Stream</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

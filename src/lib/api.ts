@@ -52,13 +52,19 @@ export type Attachment = {
 
 export type ContentItem = {
   _id: string;
-  topic?: string | undefined;
+  id?: string | undefined;
   name?: string | undefined;
+  image?: string | undefined;
+  duration?: string | undefined;
+  status?: string | undefined;
+  types?: string[] | undefined;
+  description?: string | undefined;
+  videoUrl?: string | undefined;
+  topic?: string | undefined;
   type?: string | undefined;
   slug?: string | undefined;
   url?: string | undefined;
   urlType?: string | undefined;
-  status?: string | undefined;
   date?: string | undefined;
   startTime?: string | undefined;
   endTime?: string | undefined;
@@ -90,6 +96,9 @@ export type ContentItem = {
         duration?: string | undefined;
         videoUrl?: string | undefined;
         embedCode?: string | undefined;
+        status?: string | undefined;
+        types?: string[] | undefined;
+        description?: string | undefined;
       }
     | undefined;
   homeworkIds?:
@@ -735,7 +744,72 @@ export type VideoDetails = {
   videoUrl?: string;
   types?: string[];
   description?: string;
+  createdAt?: string;
+  drmProtected?: boolean;
+  isZipDownloadEnabled?: boolean;
+  isOTTVideo?: boolean;
+  isCmafEnabled?: boolean;
+  dataFrom?: string;
 };
+
+/**
+ * Normalizes any video or stream URL so that instead of a.pimaxer.in,
+ * it routes directly through pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
+ * e.g. https://a.pimaxer.in/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
+ * becomes https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
+ */
+export function normalizeVideoUrl(url?: string): string {
+  if (!url) return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+
+  let clean = trimmed;
+  // Replace direct a.pimaxer.in protocols
+  clean = clean.replace(/^https?:\/\/a\.pimaxer\.in/i, API_BASE);
+  clean = clean.replace(/^\/\/a\.pimaxer\.in/i, API_BASE);
+  // Replace stream srv-1 pimaxer or host references
+  clean = clean.replace(/a\.pimaxer\.in/gi, "pw-api-proxy-v1-dc90b930c4fa.herokuapp.com");
+
+  // If given a relative stream path like /stream/{uuid}/video.mp4
+  if (clean.startsWith("/stream/")) {
+    clean = `${API_BASE}${clean}`;
+  }
+
+  return clean;
+}
+
+export function extractContentVideoId(
+  item?: Partial<ContentItem> | null,
+  fallbackId?: string,
+): string | undefined {
+  if (!item && !fallbackId) return undefined;
+  const cand =
+    item?.videoDetails?._id || item?.videoDetails?.id || item?._id || item?.id || fallbackId;
+  return cand && cand.trim().length > 0 ? cand.trim() : undefined;
+}
+
+export function getContentTitle(
+  item?: Partial<ContentItem> | null,
+  videoData?: Partial<VideoDetails> | null,
+): string {
+  return (
+    videoData?.name || item?.videoDetails?.name || item?.topic || item?.name || "Lecture Video"
+  );
+}
+
+export function getContentThumb(
+  item?: Partial<ContentItem> | null,
+  videoData?: Partial<VideoDetails> | null,
+): string | undefined {
+  return videoData?.image || item?.videoDetails?.image || item?.image;
+}
+
+export function getContentDuration(
+  item?: Partial<ContentItem> | null,
+  videoData?: Partial<VideoDetails> | null,
+): string | undefined {
+  return videoData?.duration || item?.videoDetails?.duration || item?.duration;
+}
 
 const VIDEO_DETAILS_URL = "/api/public/video-url";
 
@@ -745,42 +819,50 @@ export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
 
 /**
  * Fetches video metadata and direct S3 MP4 streaming URL by video ID:
- * GET /v1/videos/{videoId}
+ * GET https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/v1/videos/{videoId}
+ * Automatically replaces a.pimaxer.in with pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
  */
 export async function fetchVideoById(videoId: string): Promise<VideoDetails | null> {
-  if (!videoId) return null;
+  if (!videoId || !videoId.trim()) return null;
+  const cleanId = videoId.trim();
+
+  // 1. Direct fetch to Heroku proxy
   try {
     const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
-      `${API_BASE}/v1/videos/${videoId}`,
+      `${API_BASE}/v1/videos/${cleanId}`,
     );
-    if (
-      res?.data &&
-      ((res.data._id && res.data._id.trim()) || (res.data.videoUrl && res.data.videoUrl.trim()))
-    ) {
+    if (res?.data) {
       const vid = { ...res.data };
-      if (vid.videoUrl) {
-        vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+      const rawUrl = vid.videoUrl?.trim();
+      if (rawUrl && rawUrl.length > 0) {
+        vid.videoUrl = normalizeVideoUrl(rawUrl);
+        return vid;
       }
-      return vid;
+      if (vid._id || vid.id) {
+        return vid;
+      }
     }
   } catch {
     /* fallback to local proxy */
-    try {
-      const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${videoId}`);
-      if (res.ok) {
-        const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-        if (json?.data?.videoUrl) {
-          const vid = { ...json.data };
-          if (vid.videoUrl) {
-            vid.videoUrl = vid.videoUrl.replace("https://a.pimaxer.in", API_BASE);
-          }
-          return vid;
-        }
-      }
-    } catch {
-      // ignore
-    }
   }
+
+  // 2. Fallback to local proxy /api/public/video-url
+  try {
+    const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${cleanId}`);
+    if (res.ok) {
+      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
+      if (json?.data) {
+        const vid = { ...json.data };
+        if (vid.videoUrl) {
+          vid.videoUrl = normalizeVideoUrl(vid.videoUrl);
+        }
+        return vid;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   return null;
 }
 
@@ -849,7 +931,7 @@ export async function resolvePlayback(
   // 1. Try resolving video details and direct MP4 URL from Heroku proxy: /v1/videos/{lectureId}
   const videoData = await fetchVideoById(lectureId);
   if (videoData?.videoUrl) {
-    const streamUrl = videoData.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+    const streamUrl = normalizeVideoUrl(videoData.videoUrl);
     return {
       src: streamUrl,
       isDirectMp4: streamUrl.endsWith(".mp4") || streamUrl.includes("/stream/"),
@@ -858,8 +940,8 @@ export async function resolvePlayback(
   }
 
   // 2. If directUrl is an MP4 or stream URL on pimaxer/heroku, normalize
-  if (directUrl?.includes("/stream/") && directUrl.includes(".mp4")) {
-    const cleanUrl = directUrl.replace("https://a.pimaxer.in", API_BASE);
+  if (directUrl && (directUrl.includes("/stream/") || directUrl.includes(".mp4"))) {
+    const cleanUrl = normalizeVideoUrl(directUrl);
     return { src: cleanUrl, isDirectMp4: true };
   }
 
@@ -868,7 +950,7 @@ export async function resolvePlayback(
   if (directVideoId && directVideoId !== lectureId) {
     const directData = await fetchVideoById(directVideoId);
     if (directData?.videoUrl) {
-      const streamUrl = directData.videoUrl.replace("https://a.pimaxer.in", API_BASE);
+      const streamUrl = normalizeVideoUrl(directData.videoUrl);
       return {
         src: streamUrl,
         isDirectMp4: streamUrl.endsWith(".mp4") || streamUrl.includes("/stream/"),
@@ -887,7 +969,7 @@ export async function resolvePlayback(
       };
       const raw = json?.data?.videoUrl || json?.data?.url;
       if (raw && !json.error) {
-        const cleanRaw = raw.replace("https://a.pimaxer.in", API_BASE);
+        const cleanRaw = normalizeVideoUrl(raw);
         return {
           src: cleanRaw,
           isDirectMp4: cleanRaw.endsWith(".mp4") || cleanRaw.includes("/stream/"),
@@ -899,7 +981,7 @@ export async function resolvePlayback(
   }
 
   if (directUrl) {
-    const cleanUrl = directUrl.replace("https://a.pimaxer.in", API_BASE);
+    const cleanUrl = normalizeVideoUrl(directUrl);
     if (cleanUrl.endsWith(".mp4") || cleanUrl.includes("/stream/")) {
       return { src: cleanUrl, isDirectMp4: true };
     }
