@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-const UPSTREAM_HEROKU = "https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com";
+const UPSTREAM_PIMAXER = "http://a.pimaxer.in";
 const UPSTREAM_PENPENCIL = "https://api.penpencil.co";
 
 /**
  * Same-origin fallback proxy for PW APIs.
- * Routes through pw-api-proxy-v1-dc90b930c4fa.herokuapp.com as primary.
+ * Routes through http://a.pimaxer.in as primary.
  */
 async function handler({ request, params }: { request: Request; params: Record<string, string> }) {
   const rawSplat = params["_splat"] ?? "";
@@ -29,8 +29,8 @@ async function handler({ request, params }: { request: Request; params: Record<s
   const cleanSearch = searchParams.toString() ? `?${searchParams.toString()}` : "";
 
   const targets = [
-    `${UPSTREAM_HEROKU}/${splat}${cleanSearch}`,
-    `${UPSTREAM_HEROKU}/v1/${splat}${cleanSearch}`,
+    `${UPSTREAM_PIMAXER}/${splat}${cleanSearch}`,
+    `${UPSTREAM_PIMAXER}/v1/${splat}${cleanSearch}`,
     `${UPSTREAM_PENPENCIL}/${splat}${cleanSearch}`,
   ];
 

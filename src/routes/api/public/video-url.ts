@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-const HEROKU_UPSTREAM = "https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com";
-const UPSTREAM = "https://a.pimaxer.in/v1/videos/video-url-details";
+const BASE_UPSTREAM = "http://a.pimaxer.in";
+const UPSTREAM = "http://a.pimaxer.in/v1/videos/video-url-details";
 
 /**
  * Server-side proxy for video details and MP4 stream resolution.
@@ -14,11 +14,11 @@ async function handler({ request }: { request: Request }) {
     return json({ error: "Missing childId/videoId" }, 400);
   }
 
-  // 1. Try Heroku /v1/videos/{childId} first
+  // 1. Try base /v1/videos/{childId} first
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(`${HEROKU_UPSTREAM}/v1/videos/${childId}`, {
+    const res = await fetch(`${BASE_UPSTREAM}/v1/videos/${childId}`, {
       signal: controller.signal,
       headers: {
         accept: "application/json",
@@ -39,13 +39,12 @@ async function handler({ request }: { request: Request }) {
         };
       };
       if (body?.data?.videoUrl) {
-        // Rewrite a.pimaxer.in to the required Heroku proxy base:
-        // https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/{uuid}/video.mp4
+        // Rewrite to http://a.pimaxer.in
         const rawUrl = body.data.videoUrl;
-        const cleanVideoUrl = rawUrl
-          .replace(/^https?:\/\/a\.pimaxer\.in/i, HEROKU_UPSTREAM)
-          .replace(/^\/\/a\.pimaxer\.in/i, HEROKU_UPSTREAM)
-          .replace(/a\.pimaxer\.in/gi, "pw-api-proxy-v1-dc90b930c4fa.herokuapp.com");
+        const cleanVideoUrl = rawUrl.replace(
+          /https?:\/\/pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com/gi,
+          BASE_UPSTREAM,
+        );
 
         return json(
           {

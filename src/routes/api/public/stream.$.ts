@@ -5,7 +5,7 @@ const ALLOWED_HOSTS = [
   /\.pw\.live$/,
   /\.penpencil\.co$/,
   /\.pw\.io$/,
-  /\.pimaxer\.in$/,
+  /(^|\.)pimaxer\.in$/,
   /\.eu\.org$/,
   /pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com$/,
   /\.herokuapp\.com$/,

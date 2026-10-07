@@ -103,8 +103,8 @@ function LecturePage() {
     },
   });
 
-  // 2. Query direct S3 MP4 stream from Heroku proxy: /v1/videos/{videoId}
-  // Immediately replaces a.pimaxer.in with pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
+  // 2. Query direct S3 MP4 stream: /v1/videos/{videoId}
+  // Base URL is http://a.pimaxer.in
   const {
     data: videoData,
     isLoading: videoLoading,
@@ -262,8 +262,8 @@ function LecturePlayerView({
   const duration = videoData?.duration || item.videoDetails?.duration || item.duration;
   const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
-  // Resolve and normalize stream URL through Heroku proxy:
-  // e.g. https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/{uuid}/video.mp4
+  // Resolve and normalize stream URL:
+  // e.g. http://a.pimaxer.in/stream/{uuid}/video.mp4
   const rawStreamUrl =
     videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 

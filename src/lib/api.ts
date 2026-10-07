@@ -1,4 +1,4 @@
-export const API_BASE = "https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com";
+export const API_BASE = "http://a.pimaxer.in";
 
 export type Batch = {
   _id: string;
@@ -163,8 +163,8 @@ export async function fetchBatchAnnouncements(
   return [];
 }
 
-const BATCHES_CACHE_KEY = "pw_batches_cached_list_v1";
-const BATCHES_CACHE_TIME_KEY = "pw_batches_cached_time_v1";
+const BATCHES_CACHE_KEY = "pw_batches_cached_list_v2";
+const BATCHES_CACHE_TIME_KEY = "pw_batches_cached_time_v2";
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes cache
 
 // In-memory cache for instant route switches
@@ -392,41 +392,76 @@ export function getBatchImageUrl(
 
 /**
  * Fetch completed batches for the website from primary proxy or backup.
- * Endpoint: /v1/batches?page=1&limit=200
+ * Endpoint: /v1/batches?page=1&limit=20000
+ * Automatically fetches all pages if the upstream server caps each page (e.g. to 200).
  */
 async function fetchBatchesFromNetwork(): Promise<Batch[]> {
-  // 1. Try primary Heroku proxy endpoint: /v1/batches?page=1&limit=200
+  // 1. Try primary endpoint: http://a.pimaxer.in/v1/batches?page=1&limit=20000
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/v1/batches?page=1&limit=200`, {}, 8000);
-    if (res.ok) {
-      const json = (await res.json()) as {
-        success?: boolean;
-        total?: number;
-        data?: RawBatchRecord[];
-      };
-      if (Array.isArray(json.data) && json.data.length > 0) {
-        const list: Batch[] = json.data
-          .filter((b) => Boolean(b && (b._id || b.batch_id || b.name)))
-          .map((b) => ({
-            _id: String(b._id || b.batch_id || b.id),
-            name: String(b.name || "Untitled Batch"),
-            class: b.class,
-            slug: b.slug,
-            byName: b.byName ?? b.cohort ?? b.description ?? "",
-            startDate: b.startDate ?? b.start_date,
-            endDate: b.endDate ?? b.end_date,
-            language: b.language ?? b.medium ?? "Hinglish",
-            previewImage: getBatchImageUrl(b.previewImage) ?? b.photo ?? b.pngUrl,
-            feeTotal: typeof b.feeTotal === "number" ? b.feeTotal : undefined,
-            type: b.type ?? b.batch_type ?? (b.class ? `Class ${b.class}` : undefined),
-            status: b.status,
-            price: b.price,
-          }));
+    const json1 = await getJSON<{
+      success?: boolean;
+      total?: number;
+      limit?: number;
+      page?: number;
+      data?: RawBatchRecord[];
+    }>(`${API_BASE}/v1/batches?page=1&limit=20000`);
 
-        if (list.length > 0) {
-          saveBatchesToCache(list);
-          return list;
+    if (Array.isArray(json1?.data) && json1.data.length > 0) {
+      let allRecords: RawBatchRecord[] = [...json1.data];
+      const total = typeof json1.total === "number" ? json1.total : allRecords.length;
+      const limit = typeof json1.limit === "number" && json1.limit > 0 ? json1.limit : 200;
+
+      // If the upstream server has more records across multiple pages (e.g. total 254 with 200/page)
+      if (total > allRecords.length && limit > 0) {
+        const totalPages = Math.ceil(total / limit);
+        const pagePromises: Promise<{ data?: RawBatchRecord[] } | null>[] = [];
+
+        for (let p = 2; p <= totalPages; p++) {
+          pagePromises.push(
+            getJSON<{ data?: RawBatchRecord[] }>(
+              `${API_BASE}/v1/batches?page=${p}&limit=20000`,
+            ).catch(() => null),
+          );
         }
+
+        const additionalPages = await Promise.all(pagePromises);
+        for (const res of additionalPages) {
+          if (Array.isArray(res?.data)) {
+            allRecords = allRecords.concat(res.data);
+          }
+        }
+      }
+
+      // Deduplicate by ID
+      const seen = new Set<string>();
+      const list: Batch[] = [];
+
+      for (const b of allRecords) {
+        if (!b) continue;
+        const id = String(b._id || b.batch_id || b.id || "");
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+
+        list.push({
+          _id: id,
+          name: String(b.name || "Untitled Batch"),
+          class: b.class,
+          slug: b.slug,
+          byName: b.byName ?? b.cohort ?? b.description ?? "",
+          startDate: b.startDate ?? b.start_date,
+          endDate: b.endDate ?? b.end_date,
+          language: b.language ?? b.medium ?? "Hinglish",
+          previewImage: getBatchImageUrl(b.previewImage) ?? b.photo ?? b.pngUrl,
+          feeTotal: typeof b.feeTotal === "number" ? b.feeTotal : undefined,
+          type: b.type ?? b.batch_type ?? (b.class ? `Class ${b.class}` : undefined),
+          status: b.status,
+          price: b.price,
+        });
+      }
+
+      if (list.length > 0) {
+        saveBatchesToCache(list);
+        return list;
       }
     }
   } catch {
@@ -753,10 +788,9 @@ export type VideoDetails = {
 };
 
 /**
- * Normalizes any video or stream URL so that instead of a.pimaxer.in,
- * it routes directly through pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
- * e.g. https://a.pimaxer.in/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
- * becomes https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
+ * Normalizes any video or stream URL so that it routes directly through http://a.pimaxer.in
+ * e.g. /stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
+ * becomes http://a.pimaxer.in/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
  */
 export function normalizeVideoUrl(url?: string): string {
   if (!url) return "";
@@ -764,13 +798,9 @@ export function normalizeVideoUrl(url?: string): string {
   if (!trimmed) return "";
 
   let clean = trimmed;
-  // Replace direct a.pimaxer.in protocols
-  clean = clean.replace(/^https?:\/\/a\.pimaxer\.in/i, API_BASE);
-  clean = clean.replace(/^\/\/a\.pimaxer\.in/i, API_BASE);
-  // Replace stream srv-1 pimaxer or host references
-  clean = clean.replace(/a\.pimaxer\.in/gi, "pw-api-proxy-v1-dc90b930c4fa.herokuapp.com");
-
-  // If given a relative stream path like /stream/{uuid}/video.mp4
+  // Replace old Heroku proxy host with API_BASE (http://a.pimaxer.in)
+  clean = clean.replace(/https?:\/\/pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com/gi, API_BASE);
+  // Ensure stream paths start with API_BASE
   if (clean.startsWith("/stream/")) {
     clean = `${API_BASE}${clean}`;
   }
@@ -819,14 +849,13 @@ export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
 
 /**
  * Fetches video metadata and direct S3 MP4 streaming URL by video ID:
- * GET https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/v1/videos/{videoId}
- * Automatically replaces a.pimaxer.in with pw-api-proxy-v1-dc90b930c4fa.herokuapp.com
+ * GET http://a.pimaxer.in/v1/videos/{videoId}
  */
 export async function fetchVideoById(videoId: string): Promise<VideoDetails | null> {
   if (!videoId || !videoId.trim()) return null;
   const cleanId = videoId.trim();
 
-  // 1. Direct fetch to Heroku proxy
+  // 1. Direct fetch to primary base API
   try {
     const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
       `${API_BASE}/v1/videos/${cleanId}`,
