@@ -7,8 +7,6 @@ const ALLOWED_HOSTS = [
   /\.pw\.io$/,
   /(^|\.)pimaxer\.in$/,
   /\.eu\.org$/,
-  /pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com$/,
-  /\.herokuapp\.com$/,
 ];
 
 function isAllowed(host: string) {

@@ -25,8 +25,7 @@ import {
   fetchVideoById,
   itemAttachments,
   normalizeVideoUrl,
-  buildHerokuStreamUrl,
-  buildPimaxerStreamFallback,
+  buildPimaxerStreamUrl,
   proxyStream,
   resolvePlayback,
   extractVideoId,
@@ -511,12 +510,8 @@ function LecturePlayerView({
     const video = videoRef.current;
     if (!video || streamFallbackAttempted) return;
     const currentSrc = video.currentSrc || video.src;
-    if (
-      currentSrc &&
-      (currentSrc.includes("pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/") ||
-        currentSrc.includes("/stream/"))
-    ) {
-      const fallbackSrc = buildPimaxerStreamFallback(currentSrc);
+    if (currentSrc && currentSrc.includes("/stream/")) {
+      const fallbackSrc = proxyStream(currentSrc);
       if (fallbackSrc && fallbackSrc !== currentSrc) {
         setStreamFallbackAttempted(true);
         video.src = fallbackSrc;

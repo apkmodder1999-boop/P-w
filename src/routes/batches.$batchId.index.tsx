@@ -1,10 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { fetchBatchDetails, subjectImage } from "@/lib/api";
 import { Shell, PageTitle, Crumbs, Loading, ErrorBox, EmptyBox } from "@/components/shell";
 import { BatchAnnouncements } from "@/components/batch/BatchAnnouncements";
-import { BookOpen, Search, ArrowRight, User } from "lucide-react";
+import { EnrollButton } from "@/components/batch/EnrollButton";
+import { useEnrolledBatches, touchBatchAccess } from "@/lib/enrollment";
+import { BookOpen, Search, ArrowRight, User, CheckCircle2, Sparkles, Layers } from "lucide-react";
 
 export const Route = createFileRoute("/batches/$batchId/")({
   head: () => ({
@@ -27,11 +29,20 @@ export const Route = createFileRoute("/batches/$batchId/")({
 function BatchPage() {
   const { batchId } = Route.useParams();
   const [filter, setFilter] = useState("");
+  const { isEnrolled } = useEnrolledBatches();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["batch", batchId],
     queryFn: () => fetchBatchDetails(batchId),
   });
+
+  const enrolled = isEnrolled(batchId);
+
+  useEffect(() => {
+    if (batchId && enrolled) {
+      touchBatchAccess(batchId);
+    }
+  }, [batchId, enrolled]);
 
   const allSubjects = useMemo(() => data?.subjects ?? [], [data?.subjects]);
 
@@ -57,8 +68,86 @@ function BatchPage() {
         ]}
       />
 
+      {/* Batch Overview & Enrollment Header Card */}
+      {data && (
+        <div className="mb-8 overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-surface via-surface to-primary/5 p-5 shadow-xs sm:p-6">
+          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-start gap-4">
+              {data.previewImage ? (
+                <img
+                  src={data.previewImage}
+                  alt={data.name}
+                  className="h-20 w-20 flex-none rounded-xl object-cover border border-border bg-surface-2 shadow-xs"
+                />
+              ) : (
+                <div className="flex h-20 w-20 flex-none items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary font-bold text-2xl">
+                  {data.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+                  {enrolled ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-500">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Enrolled Batch
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 border border-primary/20 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+                      <Sparkles className="h-3 w-3" />
+                      Free Enrollment
+                    </span>
+                  )}
+                  {data.language && (
+                    <span className="text-muted-foreground font-medium">{data.language}</span>
+                  )}
+                  {data.class && (
+                    <>
+                      <span className="text-border">·</span>
+                      <span className="text-muted-foreground font-medium">Class {data.class}</span>
+                    </>
+                  )}
+                </div>
+
+                <h1 className="text-lg font-bold text-foreground sm:text-xl leading-tight">
+                  {data.name}
+                </h1>
+
+                {data.byName && (
+                  <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{data.byName}</p>
+                )}
+              </div>
+            </div>
+
+            {/* Enrollment Action */}
+            <div className="flex flex-col items-start gap-2 border-t border-border/60 pt-4 md:border-t-0 md:pt-0 md:items-end flex-none">
+              <EnrollButton
+                batch={{
+                  _id: data._id,
+                  name: data.name,
+                  byName: data.byName,
+                  class: data.class,
+                  language: data.language,
+                  previewImage: data.previewImage,
+                  status: data.status,
+                  type: data.type,
+                  feeTotal: data.feeTotal,
+                }}
+                variant="primary"
+                showUnenrollOption={true}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {enrolled
+                  ? "Saved to your Enrolled Batches dashboard."
+                  : "Enroll to save to My Batches and track progress."}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       <PageTitle
-        title={data?.name ?? "Batch Subjects"}
+        title="Subjects & Syllabus"
         subtitle={
           data?.byName ??
           "Select a subject below to explore chapters, watch video lectures, and access study materials."

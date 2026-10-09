@@ -1,9 +1,15 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Search, Sparkles, ArrowRight } from "lucide-react";
+import { Search, Sparkles, ArrowRight, BookOpen, CheckCircle2, GraduationCap } from "lucide-react";
 import { fetchBatches } from "@/lib/api";
 import { Shell, PageTitle, Loading, ErrorBox, EmptyBox } from "@/components/shell";
+import { EnrollButton } from "@/components/batch/EnrollButton";
+import {
+  EnrolledBatchesSection,
+  EnrolledBatchesQuickBar,
+} from "@/components/batch/EnrolledBatchesSection";
+import { useEnrolledBatches } from "@/lib/enrollment";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -45,11 +51,59 @@ function BatchesPage() {
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(PAGE);
+
+  // Tab State: "all" or "enrolled"
+  const [activeTab, setActiveTab] = useState<"all" | "enrolled">(() => {
+    if (typeof window !== "undefined") {
+      const param = new URLSearchParams(window.location.search).get("tab");
+      return param === "enrolled" ? "enrolled" : "all";
+    }
+    return "all";
+  });
+
+  const { isEnrolled, count: enrolledCount } = useEnrolledBatches();
+
   const { data, isLoading, error } = useQuery({
     queryKey: ["batches"],
     queryFn: fetchBatches,
     staleTime: 10 * 60 * 1000,
   });
+
+  // Listen to tab navigation events (e.g. from header "My Batches" button)
+  useEffect(() => {
+    const handleTabEvent = (e: Event) => {
+      const custom = e as CustomEvent<{ tab?: "all" | "enrolled" }>;
+      if (custom.detail?.tab) {
+        setActiveTab(custom.detail.tab);
+      }
+    };
+
+    const handlePopState = () => {
+      const param = new URLSearchParams(window.location.search).get("tab");
+      setActiveTab(param === "enrolled" ? "enrolled" : "all");
+    };
+
+    window.addEventListener("pw:navigate_tab", handleTabEvent);
+    window.addEventListener("popstate", handlePopState);
+
+    return () => {
+      window.removeEventListener("pw:navigate_tab", handleTabEvent);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
+
+  const handleSwitchTab = (tab: "all" | "enrolled") => {
+    setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (tab === "enrolled") {
+        url.searchParams.set("tab", "enrolled");
+      } else {
+        url.searchParams.delete("tab");
+      }
+      window.history.pushState({}, "", url.toString());
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -87,133 +141,238 @@ function BatchesPage() {
         <span>PHYSICS WALLAH PW by LEARN TOPPER</span>
       </div>
       <PageTitle
-        title="Explore Batches"
-        subtitle="Browse all completed and active batches, full lectures, notes, and DPPs."
+        title={activeTab === "enrolled" ? "My Enrolled Batches" : "Explore Batches"}
+        subtitle={
+          activeTab === "enrolled"
+            ? "Your registered courses and study batches. Continue learning from where you left off."
+            : "Browse all completed and active batches, full lectures, notes, and DPPs."
+        }
       />
 
-      {/* Polished Search Bar with Semantic Theming */}
-      <div className="relative mb-6">
-        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search batches by name, class, faculty…"
-          className="w-full rounded-2xl border border-border bg-surface py-3.5 pl-11 pr-4 text-sm text-foreground placeholder:text-muted-foreground shadow-sm transition hover:border-primary/40 focus:border-primary focus:bg-surface focus:outline-none focus:ring-4 focus:ring-primary/15"
-        />
-      </div>
-
-      {isLoading && <Loading text="Loading batches list…" />}
-      {error && <ErrorBox message={(error as Error).message} />}
-      {!isLoading && !error && filtered.length === 0 && <EmptyBox message="No batches found." />}
-
-      {!isLoading && !error && filtered.length > 0 && (
-        <div className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
-          <span>
-            Showing <strong className="font-semibold text-foreground">{batches.length}</strong> of{" "}
-            <strong className="font-semibold text-foreground">
-              {filtered.length.toLocaleString("en-IN")}
-            </strong>{" "}
-            batches
-          </span>
-        </div>
-      )}
-
-      {/* Batches Grid */}
-      <div className="grid gap-5 sm:grid-cols-2">
-        {batches.map((b) => (
-          <Link
-            key={b._id}
-            to="/batches/$batchId"
-            params={{ batchId: b._id }}
-            className="group card-surface flex flex-col justify-between overflow-hidden transition duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md hover:shadow-primary/5"
-          >
-            <div>
-              {b.previewImage ? (
-                <div className="relative h-44 w-full overflow-hidden bg-surface-2">
-                  <img
-                    src={b.previewImage}
-                    alt={`${b.name} batch cover`}
-                    loading="lazy"
-                    className="h-full w-full object-cover transition duration-300 group-hover:scale-102"
-                  />
-                  {b.status && (
-                    <div className="absolute right-3 top-3 rounded-md bg-surface/90 px-2 py-0.5 text-[11px] font-bold text-primary shadow-sm backdrop-blur-xs border border-border/40">
-                      {b.status}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="h-44 w-full bg-gradient-to-br from-primary/10 to-primary/20 flex items-center justify-center text-primary font-bold text-xl border-b border-border">
-                  {b.name.slice(0, 2).toUpperCase()}
-                </div>
-              )}
-
-              <div className="p-5">
-                {/* Clean unboxed metadata per Frontend Design Constitution */}
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
-                  <span>{b.language ?? "Hinglish"}</span>
-                  {b.class && (
-                    <>
-                      <span className="text-border">·</span>
-                      <span>Class {b.class}</span>
-                    </>
-                  )}
-                  {b.type && !b.class && (
-                    <>
-                      <span className="text-border">·</span>
-                      <span>{(b.type ?? "").replace("_", " ")}</span>
-                    </>
-                  )}
-                </div>
-
-                <h2 className="text-base font-bold text-foreground group-hover:text-primary transition leading-snug">
-                  {b.name}
-                </h2>
-
-                {b.byName && (
-                  <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
-                    {b.byName}
-                  </p>
-                )}
-
-                {(b.startDate || b.endDate) && (
-                  <p className="mt-3 text-xs text-muted-foreground font-medium">
-                    {b.startDate ? formatBatchDate(b.startDate) : ""}
-                    {b.endDate ? ` → ${formatBatchDate(b.endDate)}` : ""}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="border-t border-border bg-surface-2/40 px-5 py-3.5 flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-500">
-                {b.feeTotal ? (
-                  <span className="text-muted-foreground line-through mr-1 font-normal">
-                    ₹{b.feeTotal?.toLocaleString("en-IN")}
-                  </span>
-                ) : null}
-                FREE ACCESS
-              </span>
-
-              <span className="inline-flex items-center gap-1 text-xs font-bold text-primary group-hover:text-primary transition">
-                <span>Explore Batch</span>
-                <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
-              </span>
-            </div>
-          </Link>
-        ))}
-      </div>
-
-      {visible < filtered.length && (
-        <div className="mt-8 text-center">
+      {/* Main Tab Switcher: All Batches vs Enrolled Batches */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setVisible((v) => v + PAGE)}
-            className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-6 py-3 text-xs font-bold text-foreground shadow-sm transition hover:bg-surface-2 hover:border-primary/50"
+            onClick={() => handleSwitchTab("all")}
+            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+              activeTab === "all"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+            }`}
           >
-            Load More Batches
+            <BookOpen className="h-4 w-4" />
+            <span>All Batches</span>
+            {data && data.length > 0 && (
+              <span
+                className={`ml-1 rounded-full px-1.5 py-0.2 text-[10px] ${
+                  activeTab === "all"
+                    ? "bg-white/20 text-white"
+                    : "bg-surface-2 text-muted-foreground"
+                }`}
+              >
+                {data.length.toLocaleString("en-IN")}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchTab("enrolled")}
+            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+              activeTab === "enrolled"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+            }`}
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>My Enrolled Batches</span>
+            <span
+              className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                activeTab === "enrolled"
+                  ? "bg-white/20 text-white"
+                  : enrolledCount > 0
+                    ? "bg-emerald-500/20 text-emerald-500"
+                    : "bg-surface-2 text-muted-foreground"
+              }`}
+            >
+              {enrolledCount}
+            </span>
           </button>
         </div>
+
+        {activeTab === "all" && enrolledCount > 0 && (
+          <button
+            type="button"
+            onClick={() => handleSwitchTab("enrolled")}
+            className="text-xs font-semibold text-emerald-500 hover:underline flex items-center gap-1"
+          >
+            <span>Go to My Batches ({enrolledCount})</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* VIEW: ENROLLED BATCHES */}
+      {activeTab === "enrolled" && (
+        <EnrolledBatchesSection onExploreAllBatches={() => handleSwitchTab("all")} />
+      )}
+
+      {/* VIEW: ALL BATCHES */}
+      {activeTab === "all" && (
+        <>
+          {/* Quick Enrolled Bar for immediate continuation without switching tab */}
+          {enrolledCount > 0 && (
+            <EnrolledBatchesQuickBar onViewAllEnrolled={() => handleSwitchTab("enrolled")} />
+          )}
+
+          {/* Polished Search Bar with Semantic Theming */}
+          <div className="relative mb-6">
+            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search batches by name, class, faculty…"
+              className="w-full rounded-2xl border border-border bg-surface py-3.5 pl-11 pr-4 text-sm text-foreground placeholder:text-muted-foreground shadow-sm transition hover:border-primary/40 focus:border-primary focus:bg-surface focus:outline-none focus:ring-4 focus:ring-primary/15"
+            />
+          </div>
+
+          {isLoading && <Loading text="Loading batches list…" />}
+          {error && <ErrorBox message={(error as Error).message} />}
+          {!isLoading && !error && filtered.length === 0 && (
+            <EmptyBox message="No batches found." />
+          )}
+
+          {!isLoading && !error && filtered.length > 0 && (
+            <div className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                Showing <strong className="font-semibold text-foreground">{batches.length}</strong>{" "}
+                of{" "}
+                <strong className="font-semibold text-foreground">
+                  {filtered.length.toLocaleString("en-IN")}
+                </strong>{" "}
+                batches
+              </span>
+            </div>
+          )}
+
+          {/* Batches Grid */}
+          <div className="grid gap-5 sm:grid-cols-2">
+            {batches.map((b) => {
+              const enrolled = isEnrolled(b._id);
+
+              return (
+                <Link
+                  key={b._id}
+                  to="/batches/$batchId"
+                  params={{ batchId: b._id }}
+                  className="group card-surface flex flex-col justify-between overflow-hidden transition duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md hover:shadow-primary/5"
+                >
+                  <div>
+                    {b.previewImage ? (
+                      <div className="relative h-44 w-full overflow-hidden bg-surface-2">
+                        <img
+                          src={b.previewImage}
+                          alt={`${b.name} batch cover`}
+                          loading="lazy"
+                          className="h-full w-full object-cover transition duration-300 group-hover:scale-102"
+                        />
+                        {/* Enrolled Badge */}
+                        {enrolled && (
+                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-emerald-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>Enrolled</span>
+                          </div>
+                        )}
+                        {b.status && (
+                          <div className="absolute right-3 top-3 rounded-md bg-surface/90 px-2 py-0.5 text-[11px] font-bold text-primary shadow-sm backdrop-blur-xs border border-border/40">
+                            {b.status}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="relative h-44 w-full bg-gradient-to-br from-primary/10 to-primary/20 flex items-center justify-center text-primary font-bold text-xl border-b border-border">
+                        {b.name.slice(0, 2).toUpperCase()}
+                        {enrolled && (
+                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-emerald-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>Enrolled</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="p-5">
+                      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
+                        <span>{b.language ?? "Hinglish"}</span>
+                        {b.class && (
+                          <>
+                            <span className="text-border">·</span>
+                            <span>Class {b.class}</span>
+                          </>
+                        )}
+                        {b.type && !b.class && (
+                          <>
+                            <span className="text-border">·</span>
+                            <span>{(b.type ?? "").replace("_", " ")}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <h2 className="text-base font-bold text-foreground group-hover:text-primary transition leading-snug">
+                        {b.name}
+                      </h2>
+
+                      {b.byName && (
+                        <p className="mt-1.5 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
+                          {b.byName}
+                        </p>
+                      )}
+
+                      {(b.startDate || b.endDate) && (
+                        <p className="mt-3 text-xs text-muted-foreground font-medium">
+                          {b.startDate ? formatBatchDate(b.startDate) : ""}
+                          {b.endDate ? ` → ${formatBatchDate(b.endDate)}` : ""}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-border bg-surface-2/40 px-5 py-3.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-500">
+                      {b.feeTotal ? (
+                        <span className="text-muted-foreground line-through mr-1 font-normal">
+                          ₹{b.feeTotal?.toLocaleString("en-IN")}
+                        </span>
+                      ) : null}
+                      FREE ACCESS
+                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <EnrollButton batch={b} variant="compact" showUnenrollOption={false} />
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-primary group-hover:text-primary transition">
+                        <span>{enrolled ? "Study" : "Explore"}</span>
+                        <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+
+          {visible < filtered.length && (
+            <div className="mt-8 text-center">
+              <button
+                type="button"
+                onClick={() => setVisible((v) => v + PAGE)}
+                className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-6 py-3 text-xs font-bold text-foreground shadow-sm transition hover:bg-surface-2 hover:border-primary/50"
+              >
+                Load More Batches
+              </button>
+            </div>
+          )}
+        </>
       )}
     </Shell>
   );

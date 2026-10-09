@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { Send, X, Moon, Sun } from "lucide-react";
+import { Send, X, Moon, Sun, GraduationCap } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTheme } from "@/lib/theme";
 import { XPHeaderButton, XPModal } from "@/components/xp/XPModal";
 import { XPFloatingToast } from "@/components/xp/XPToast";
+import { useEnrolledBatches } from "@/lib/enrollment";
 
 const LOGO_SRC = "https://upload.wikimedia.org/wikipedia/commons/7/76/Physics_wallah_logo.jpg";
 const TELEGRAM_URL = "https://t.me/learn_topper";
@@ -26,6 +27,9 @@ export function Shell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
+            {/* My Enrolled Batches Header Shortcut */}
+            <MyBatchesHeaderButton />
+
             {/* PW Student XP & Study Streak Button */}
             <XPHeaderButton onOpenModal={() => setXpModalOpen(true)} />
 
@@ -56,6 +60,39 @@ export function Shell({ children }: { children: ReactNode }) {
       {/* Telegram popup */}
       <TelegramPopup />
     </div>
+  );
+}
+
+function MyBatchesHeaderButton() {
+  const { count } = useEnrolledBatches();
+
+  const handleClick = (e: React.MouseEvent) => {
+    if (typeof window !== "undefined") {
+      if (window.location.pathname === "/") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("pw:navigate_tab", { detail: { tab: "enrolled" } }));
+        const url = new URL(window.location.href);
+        url.searchParams.set("tab", "enrolled");
+        window.history.pushState({}, "", url.toString());
+      }
+    }
+  };
+
+  return (
+    <Link
+      to="/"
+      onClick={handleClick}
+      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-xs transition hover:border-primary/50 hover:bg-surface-2"
+      title="View My Enrolled Batches"
+    >
+      <GraduationCap className="h-3.5 w-3.5 text-primary" />
+      <span className="hidden md:inline">My Batches</span>
+      {count > 0 && (
+        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white shadow-xs">
+          {count}
+        </span>
+      )}
+    </Link>
   );
 }
 
