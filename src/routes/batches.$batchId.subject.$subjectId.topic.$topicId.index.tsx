@@ -228,7 +228,7 @@ function VideoRow({
   subjectId: string;
   topicId: string;
 }) {
-  const videoId = item.videoDetails?._id || item.videoDetails?.id || item._id || item.id;
+  const resolvedVideoId = item.videoDetails?._id || item.videoDetails?.id || item._id || item.id;
   const thumb = item.videoDetails?.image || item.image;
   const title = item.videoDetails?.name || item.topic || item.name || "Lecture Video";
   const duration = item.videoDetails?.duration || item.duration;
@@ -238,8 +238,8 @@ function VideoRow({
     <div className="card-surface group flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3 transition hover:bg-surface-2">
       <Link
         to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
-        params={{ batchId, subjectId, topicId, lectureId: item._id }}
-        search={{ videoId }}
+        params={{ batchId, subjectId, topicId, lectureId: resolvedVideoId }}
+        search={{ videoId: resolvedVideoId, title: item.topic || item.name }}
         className="flex items-center gap-4 min-w-0 flex-1"
       >
         {thumb ? (
@@ -277,8 +277,8 @@ function VideoRow({
       <div className="flex items-center gap-2 self-end sm:self-center pr-1">
         <Link
           to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
-          params={{ batchId, subjectId, topicId, lectureId: item._id }}
-          search={{ videoId }}
+          params={{ batchId, subjectId, topicId, lectureId: resolvedVideoId }}
+          search={{ videoId: resolvedVideoId, title: item.topic || item.name }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow transition hover:bg-primary/90"
         >
           <Play className="h-3 w-3 fill-current" />

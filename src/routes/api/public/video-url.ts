@@ -1,7 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+const HEROKU_PROXY = "https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com";
 const BASE_UPSTREAM = "http://a.pimaxer.in";
 const UPSTREAM = "http://a.pimaxer.in/v1/videos/video-url-details";
+
+function buildStreamUrl(url?: string): string {
+  if (!url) return "";
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/stream/")) {
+    return `${HEROKU_PROXY}${trimmed}`;
+  }
+  return trimmed
+    .replace(/^https?:\/\/a\.pimaxer\.in\/stream\//i, `${HEROKU_PROXY}/stream/`)
+    .replace(/^\/\/a\.pimaxer\.in\/stream\//i, `${HEROKU_PROXY}/stream/`)
+    .replace(/^https?:\/\/stream\.srv-1\.pimaxer\.in\//i, `${HEROKU_PROXY}/stream/`);
+}
 
 /**
  * Server-side proxy for video details and MP4 stream resolution.
@@ -14,53 +27,56 @@ async function handler({ request }: { request: Request }) {
     return json({ error: "Missing childId/videoId" }, 400);
   }
 
-  // 1. Try base /v1/videos/{childId} first
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(`${BASE_UPSTREAM}/v1/videos/${childId}`, {
-      signal: controller.signal,
-      headers: {
-        accept: "application/json",
-        "user-agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-      },
-    });
-    clearTimeout(timeout);
-    if (res.ok) {
-      const body = (await res.json()) as {
-        success?: boolean;
-        data?: {
-          videoUrl?: string;
-          name?: string;
-          image?: string;
-          duration?: string;
-          types?: string[];
-        };
-      };
-      if (body?.data?.videoUrl) {
-        // Rewrite to http://a.pimaxer.in
-        const rawUrl = body.data.videoUrl;
-        const cleanVideoUrl = rawUrl.replace(
-          /https?:\/\/pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com/gi,
-          BASE_UPSTREAM,
-        );
+  // 1. Try Heroku proxy and base /v1/videos/{childId}
+  const videoEndpoints = [
+    `${HEROKU_PROXY}/v1/videos/${childId}`,
+    `${BASE_UPSTREAM}/v1/videos/${childId}`,
+  ];
 
-        return json(
-          {
-            success: true,
-            data: {
-              ...body.data,
-              videoUrl: cleanVideoUrl,
-              url: cleanVideoUrl,
+  for (const ep of videoEndpoints) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(ep, {
+        signal: controller.signal,
+        headers: {
+          accept: "application/json",
+          "user-agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+        },
+      });
+      clearTimeout(timeout);
+      if (res.ok) {
+        const body = (await res.json()) as {
+          success?: boolean;
+          data?: {
+            _id?: string;
+            id?: string;
+            videoUrl?: string;
+            name?: string;
+            image?: string;
+            duration?: string;
+            types?: string[];
+          };
+        };
+        if (body?.data?.videoUrl) {
+          const streamUrl = buildStreamUrl(body.data.videoUrl);
+          return json(
+            {
+              success: true,
+              data: {
+                ...body.data,
+                videoUrl: streamUrl,
+                url: streamUrl,
+              },
             },
-          },
-          200,
-        );
+            200,
+          );
+        }
       }
+    } catch {
+      /* try next endpoint */
     }
-  } catch {
-    /* fallback to legacy endpoint */
   }
 
   // 2. Fallback to video-url-details

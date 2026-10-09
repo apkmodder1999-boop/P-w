@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Check,
   Eye,
+  Play,
   X,
 } from "lucide-react";
 import {
@@ -21,6 +22,8 @@ import {
   fetchVideoById,
   itemAttachments,
   normalizeVideoUrl,
+  buildHerokuStreamUrl,
+  buildPimaxerStreamFallback,
   proxyStream,
   resolvePlayback,
   extractVideoId,
@@ -36,6 +39,7 @@ export const Route = createFileRoute(
 )({
   validateSearch: (search: Record<string, unknown>) => ({
     videoId: typeof search["videoId"] === "string" ? (search["videoId"] as string) : undefined,
+    title: typeof search["title"] === "string" ? (search["title"] as string) : undefined,
   }),
   head: () => ({
     meta: [
@@ -56,7 +60,7 @@ export const Route = createFileRoute(
 
 function LecturePage() {
   const { batchId, subjectId, topicId, lectureId } = Route.useParams();
-  const { videoId: searchVideoId } = Route.useSearch();
+  const { videoId: searchVideoId, title: searchTitle } = Route.useSearch();
 
   // 1. Fetch item from content pages
   const {
@@ -225,6 +229,7 @@ function LecturePage() {
           subjectId={subjectId}
           topicId={topicId}
           lectureId={lectureId}
+          searchTitle={searchTitle}
           onRetryStream={() => refetchVideo()}
         />
       )}
@@ -244,6 +249,7 @@ function LecturePlayerView({
   batchId,
   subjectId,
   topicId,
+  searchTitle,
   onRetryStream,
 }: {
   item: ContentItem;
@@ -252,13 +258,19 @@ function LecturePlayerView({
   subjectId: string;
   topicId: string;
   lectureId: string;
+  searchTitle?: string;
   onRetryStream?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const files = itemAttachments(item);
   const title =
-    videoData?.name || item.videoDetails?.name || item.topic || item.name || "Lecture Video";
+    videoData?.name ||
+    item.videoDetails?.name ||
+    item.topic ||
+    item.name ||
+    searchTitle ||
+    "Lecture Video";
   const duration = videoData?.duration || item.videoDetails?.duration || item.duration;
   const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
@@ -275,6 +287,12 @@ function LecturePlayerView({
 
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [streamFallbackAttempted, setStreamFallbackAttempted] = useState(false);
+
+  // Reset fallback state when streamUrl changes
+  useEffect(() => {
+    setStreamFallbackAttempted(false);
+  }, [streamUrl]);
 
   // Multiple Quality Playback state
   const [qualityLevels, setQualityLevels] = useState<QualityOption[]>([]);
@@ -314,6 +332,10 @@ function LecturePlayerView({
     if (isDirectMp4 || streamUrl.endsWith(".mp4")) {
       video.src = streamUrl;
       video.load();
+      // Attempt auto-playback on stream load
+      video.play().catch(() => {
+        // Autoplay may be restricted until user interacts
+      });
       setQualityLevels([
         { label: "Auto (Original)", height: 9999, index: -1 },
         { label: "1080p FHD", height: 1080, index: 1080 },
@@ -338,6 +360,7 @@ function LecturePlayerView({
       hlsRef.current = hls;
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        video.play().catch(() => {});
         if (data.levels && data.levels.length > 0) {
           const detected = data.levels.map((lvl, index) => ({
             label: lvl.height ? `${lvl.height}p` : `Track ${index + 1}`,
@@ -381,6 +404,7 @@ function LecturePlayerView({
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = proxiedHls;
       video.load();
+      video.play().catch(() => {});
       setQualityLevels([
         { label: "Auto (Adaptive)", height: 9999, index: -1 },
         { label: "1080p", height: 1080, index: 1080 },
@@ -390,8 +414,38 @@ function LecturePlayerView({
     } else {
       video.src = streamUrl;
       video.load();
+      video.play().catch(() => {});
     }
   }, [streamUrl, isDirectMp4]);
+
+  const handleTogglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  };
+
+  const handleStreamError = () => {
+    const video = videoRef.current;
+    if (!video || streamFallbackAttempted) return;
+    const currentSrc = video.currentSrc || video.src;
+    if (
+      currentSrc &&
+      (currentSrc.includes("pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/") ||
+        currentSrc.includes("/stream/"))
+    ) {
+      const fallbackSrc = buildPimaxerStreamFallback(currentSrc);
+      if (fallbackSrc && fallbackSrc !== currentSrc) {
+        setStreamFallbackAttempted(true);
+        video.src = fallbackSrc;
+        video.load();
+        video.play().catch(() => {});
+      }
+    }
+  };
 
   const handleSeek = (deltaSeconds: number) => {
     const video = videoRef.current;
@@ -457,7 +511,7 @@ function LecturePlayerView({
         </div>
       ) : streamUrl ? (
         <div className="card-surface overflow-hidden p-2 sm:p-4 bg-surface border-primary/20">
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl">
+          <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl group/player">
             <video
               ref={videoRef}
               controls
@@ -465,13 +519,28 @@ function LecturePlayerView({
               onContextMenu={(e) => e.preventDefault()}
               playsInline
               poster={thumb}
-              className="h-full w-full object-contain"
+              className="h-full w-full object-contain cursor-pointer"
+              onClick={handleTogglePlay}
+              onError={handleStreamError}
               onPlay={(e) => {
                 setIsPlaying(true);
                 e.currentTarget.playbackRate = playbackSpeed;
               }}
               onPause={() => setIsPlaying(false)}
             />
+
+            {/* Prominent centered Play overlay button when paused */}
+            {!isPlaying && (
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
+                title="Play video"
+                aria-label="Play video"
+              >
+                <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
+              </button>
+            )}
           </div>
 
           {/* Quick Controls, Speed & Quality Toolbar */}

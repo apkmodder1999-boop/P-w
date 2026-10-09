@@ -1,4 +1,18 @@
 export const API_BASE = "http://a.pimaxer.in";
+export const HEROKU_PROXY_BASE = "https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com";
+
+/**
+ * Normalizes an API URL to match the current page protocol (e.g. upgrades http:// to https://
+ * when running in browser on an HTTPS origin, preventing mixed content blocks).
+ */
+export function normalizeApiUrl(url: string): string {
+  if (typeof window !== "undefined" && window.location.protocol === "https:") {
+    if (url.startsWith("http://")) {
+      return "https://" + url.slice(7);
+    }
+  }
+  return url;
+}
 
 export type Batch = {
   _id: string;
@@ -176,10 +190,11 @@ async function fetchWithTimeout(
   options: RequestInit = {},
   timeoutMs = 10000,
 ): Promise<Response> {
+  const safeUrl = normalizeApiUrl(url);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(safeUrl, {
       ...options,
       signal: controller.signal,
     });
@@ -227,6 +242,7 @@ export function setStoredToken(token: string) {
 }
 
 async function getJSON<T>(url: string): Promise<T> {
+  const safeUrl = normalizeApiUrl(url);
   const token = getStoredToken();
   const requestHeaders: Record<string, string> = {};
   if (token) {
@@ -235,7 +251,7 @@ async function getJSON<T>(url: string): Promise<T> {
 
   // 1. Try same-origin server proxy first (ensures complete attachment keys without CORS/whitelist blocks)
   try {
-    const proxyUrl = proxied(url);
+    const proxyUrl = proxied(safeUrl);
     const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 10000);
     if (res.ok) {
       const data = await res.json();
@@ -255,7 +271,7 @@ async function getJSON<T>(url: string): Promise<T> {
 
   // 2. Fallback to direct URL (only if not an auth failure)
   try {
-    const res = await fetchWithTimeout(url, { headers: requestHeaders }, 10000);
+    const res = await fetchWithTimeout(safeUrl, { headers: requestHeaders }, 10000);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -788,24 +804,42 @@ export type VideoDetails = {
 };
 
 /**
- * Normalizes any video or stream URL so that it routes directly through http://a.pimaxer.in
- * e.g. /stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
- * becomes http://a.pimaxer.in/stream/523ecd64-af4b-43bd-8ae0-11a191baa338/video.mp4
+ * Routes any video stream URL containing a.pimaxer.in/stream/ or relative path /stream/
+ * through Heroku proxy: https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/stream/...
  */
-export function normalizeVideoUrl(url?: string): string {
-  if (!url) return "";
-  const trimmed = url.trim();
+export function buildHerokuStreamUrl(rawUrl?: string): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
   if (!trimmed) return "";
-
-  let clean = trimmed;
-  // Replace old Heroku proxy host with API_BASE (http://a.pimaxer.in)
-  clean = clean.replace(/https?:\/\/pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com/gi, API_BASE);
-  // Ensure stream paths start with API_BASE
-  if (clean.startsWith("/stream/")) {
-    clean = `${API_BASE}${clean}`;
+  if (trimmed.startsWith("/stream/")) {
+    return `${HEROKU_PROXY_BASE}${trimmed}`;
   }
+  return trimmed
+    .replace(/^https?:\/\/a\.pimaxer\.in\/stream\//i, `${HEROKU_PROXY_BASE}/stream/`)
+    .replace(/^\/\/a\.pimaxer\.in\/stream\//i, `${HEROKU_PROXY_BASE}/stream/`)
+    .replace(/^https?:\/\/stream\.srv-1\.pimaxer\.in\//i, `${HEROKU_PROXY_BASE}/stream/`);
+}
 
-  return clean;
+/**
+ * Automatic error fallback URL on a.pimaxer.in if the Heroku proxy stream encounters an error
+ */
+export function buildPimaxerStreamFallback(rawUrl?: string): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/stream/")) {
+    return `https://a.pimaxer.in${trimmed}`;
+  }
+  return trimmed
+    .replace(
+      /^https?:\/\/pw-api-proxy-v1-dc90b930c4fa\.herokuapp\.com\/stream\//i,
+      "https://a.pimaxer.in/stream/",
+    )
+    .replace(/^http:\/\/a\.pimaxer\.in\/stream\//i, "https://a.pimaxer.in/stream/");
+}
+
+export function normalizeVideoUrl(url?: string): string {
+  return buildHerokuStreamUrl(url);
 }
 
 export function extractContentVideoId(
@@ -845,26 +879,69 @@ const VIDEO_DETAILS_URL = "/api/public/video-url";
 
 const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 
-export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
+export const PRIMARY_STREAM_HOST = `${HEROKU_PROXY_BASE}/stream`;
 
 /**
  * Fetches video metadata and direct S3 MP4 streaming URL by video ID:
- * GET http://a.pimaxer.in/v1/videos/{videoId}
+ * 1) https://pw-api-proxy-v1-dc90b930c4fa.herokuapp.com/v1/videos/{videoId}
+ * 2) Fallback to http://a.pimaxer.in/v1/videos/{videoId} (or https on HTTPS)
+ * 3) Fallback to local proxy /api/public/video-url
  */
 export async function fetchVideoById(videoId: string): Promise<VideoDetails | null> {
   if (!videoId || !videoId.trim()) return null;
   const cleanId = videoId.trim();
 
-  // 1. Direct fetch to primary base API
+  // 1. Try direct fetch to Heroku proxy first (CORS natively supported)
+  try {
+    const res = await fetchWithTimeout(`${HEROKU_PROXY_BASE}/v1/videos/${cleanId}`, {}, 8000);
+    if (res.ok) {
+      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
+      if (json?.data) {
+        const vid = { ...json.data };
+        const rawUrl = vid.videoUrl?.trim();
+        if (rawUrl && rawUrl.length > 0) {
+          vid.videoUrl = buildHerokuStreamUrl(rawUrl);
+          return vid;
+        }
+        if (vid._id || vid.id) {
+          return vid;
+        }
+      }
+    }
+  } catch {
+    /* fallback */
+  }
+
+  // 2. Try Heroku proxy via getJSON (with same-origin fallback if needed)
   try {
     const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
-      `${API_BASE}/v1/videos/${cleanId}`,
+      `${HEROKU_PROXY_BASE}/v1/videos/${cleanId}`,
     );
     if (res?.data) {
       const vid = { ...res.data };
       const rawUrl = vid.videoUrl?.trim();
       if (rawUrl && rawUrl.length > 0) {
-        vid.videoUrl = normalizeVideoUrl(rawUrl);
+        vid.videoUrl = buildHerokuStreamUrl(rawUrl);
+        return vid;
+      }
+      if (vid._id || vid.id) {
+        return vid;
+      }
+    }
+  } catch {
+    /* fallback to primary pimaxer base */
+  }
+
+  // 2. Fallback to API_BASE: http://a.pimaxer.in/v1/videos/{videoId} (upgraded to https on HTTPS)
+  try {
+    const res = await getJSON<{ success?: boolean; data?: VideoDetails }>(
+      `${normalizeApiUrl(API_BASE)}/v1/videos/${cleanId}`,
+    );
+    if (res?.data) {
+      const vid = { ...res.data };
+      const rawUrl = vid.videoUrl?.trim();
+      if (rawUrl && rawUrl.length > 0) {
+        vid.videoUrl = buildHerokuStreamUrl(rawUrl);
         return vid;
       }
       if (vid._id || vid.id) {
@@ -875,7 +952,7 @@ export async function fetchVideoById(videoId: string): Promise<VideoDetails | nu
     /* fallback to local proxy */
   }
 
-  // 2. Fallback to local proxy /api/public/video-url
+  // 3. Fallback to local proxy /api/public/video-url
   try {
     const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${cleanId}`);
     if (res.ok) {
@@ -883,7 +960,7 @@ export async function fetchVideoById(videoId: string): Promise<VideoDetails | nu
       if (json?.data) {
         const vid = { ...json.data };
         if (vid.videoUrl) {
-          vid.videoUrl = normalizeVideoUrl(vid.videoUrl);
+          vid.videoUrl = buildHerokuStreamUrl(vid.videoUrl);
         }
         return vid;
       }
@@ -926,7 +1003,7 @@ export function extractVideoId(urlOrId?: string): string | undefined {
 
 /** Builds the ultra-fast MP4 stream URL on the Heroku proxy */
 export function buildUltraFastMp4StreamUrl(streamUuid: string): string {
-  return `${API_BASE}/stream/${streamUuid}/video.mp4`;
+  return `${HEROKU_PROXY_BASE}/stream/${streamUuid}/video.mp4`;
 }
 
 /** Builds the stream URL: https://stream.srv-1.pimaxer.in/{videoId}/master.m3u8 */
