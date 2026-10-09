@@ -2,11 +2,15 @@ import { Link } from "@tanstack/react-router";
 import { Send, X, Moon, Sun } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTheme } from "@/lib/theme";
+import { XPHeaderButton, XPModal } from "@/components/xp/XPModal";
+import { XPFloatingToast } from "@/components/xp/XPToast";
 
 const LOGO_SRC = "https://upload.wikimedia.org/wikipedia/commons/7/76/Physics_wallah_logo.jpg";
 const TELEGRAM_URL = "https://t.me/learn_topper";
 
 export function Shell({ children }: { children: ReactNode }) {
+  const [xpModalOpen, setXpModalOpen] = useState(false);
+
   return (
     <div className="min-h-screen">
       <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
@@ -21,7 +25,10 @@ export function Shell({ children }: { children: ReactNode }) {
             <span className="text-sm font-bold uppercase tracking-wide">Learn Topper</span>
           </Link>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            {/* PW Student XP & Study Streak Button */}
+            <XPHeaderButton onOpenModal={() => setXpModalOpen(true)} />
+
             {/* UI Color Theme Selector: Dark (black + dark blue) & Light (white + ultra sky blue) */}
             <ThemeSwitch />
 
@@ -39,6 +46,12 @@ export function Shell({ children }: { children: ReactNode }) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-20 pt-6">{children}</main>
+
+      {/* PW XP Profile Modal */}
+      <XPModal open={xpModalOpen} onOpenChange={setXpModalOpen} />
+
+      {/* Floating PW XP Earned Toast */}
+      <XPFloatingToast />
 
       {/* Telegram popup */}
       <TelegramPopup />

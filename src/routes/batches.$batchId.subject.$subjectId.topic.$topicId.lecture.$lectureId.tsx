@@ -14,6 +14,9 @@ import {
   Check,
   Eye,
   Play,
+  Moon,
+  Sparkles,
+  Flame,
   X,
 } from "lucide-react";
 import {
@@ -31,6 +34,7 @@ import {
   type ContentItem,
   type VideoDetails,
 } from "@/lib/api";
+import { recordWatchTime, recordLectureComplete, recordDocumentStudied } from "@/lib/xp";
 import { Shell, Crumbs, ErrorBox } from "@/components/shell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -289,6 +293,15 @@ function LecturePlayerView({
   const [isPlaying, setIsPlaying] = useState(false);
   const [streamFallbackAttempted, setStreamFallbackAttempted] = useState(false);
 
+  // Auto Sleep Timer states
+  const [sleepTimerMinutes, setSleepTimerMinutes] = useState<number | "end_of_lecture" | null>(
+    null,
+  );
+  const [sleepSecondsRemaining, setSleepSecondsRemaining] = useState<number | null>(null);
+  const [isSleepModeTriggered, setIsSleepModeTriggered] = useState(false);
+  const [isSleepMenuOpen, setIsSleepMenuOpen] = useState(false);
+  const sleepMenuRef = useRef<HTMLDivElement | null>(null);
+
   // Reset fallback state when streamUrl changes
   useEffect(() => {
     setStreamFallbackAttempted(false);
@@ -308,20 +321,86 @@ function LecturePlayerView({
     proxyUrl?: string;
   } | null>(null);
 
-  // Close quality dropdown when clicking outside
+  // Close menus when clicking outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (qualityMenuRef.current && !qualityMenuRef.current.contains(event.target as Node)) {
         setIsQualityOpen(false);
       }
+      if (sleepMenuRef.current && !sleepMenuRef.current.contains(event.target as Node)) {
+        setIsSleepMenuOpen(false);
+      }
     }
-    if (isQualityOpen) {
+    if (isQualityOpen || isSleepMenuOpen) {
       document.addEventListener("mousedown", handleClickOutside);
     }
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [isQualityOpen]);
+  }, [isQualityOpen, isSleepMenuOpen]);
+
+  // Auto Sleep Countdown Timer (ticks while playing)
+  useEffect(() => {
+    if (sleepSecondsRemaining === null || sleepSecondsRemaining <= 0 || !isPlaying) return;
+    const timer = setInterval(() => {
+      setSleepSecondsRemaining((prev) => {
+        if (prev === null || prev <= 1) {
+          clearInterval(timer);
+          const video = videoRef.current;
+          if (video) video.pause();
+          setIsSleepModeTriggered(true);
+          setSleepTimerMinutes(null);
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sleepSecondsRemaining, isPlaying]);
+
+  const handleSetSleepTimer = (minutes: number | "end_of_lecture" | null) => {
+    if (minutes === null) {
+      setSleepTimerMinutes(null);
+      setSleepSecondsRemaining(null);
+    } else if (minutes === "end_of_lecture") {
+      setSleepTimerMinutes("end_of_lecture");
+      setSleepSecondsRemaining(null);
+    } else {
+      setSleepTimerMinutes(minutes);
+      setSleepSecondsRemaining(minutes * 60);
+    }
+    setIsSleepMenuOpen(false);
+  };
+
+  const handleExtendSleepTimer = (extraMinutes = 15) => {
+    setSleepSecondsRemaining((prev) => (prev ? prev + extraMinutes * 60 : extraMinutes * 60));
+    setSleepTimerMinutes((prev) => (typeof prev === "number" ? prev + extraMinutes : extraMinutes));
+    setIsSleepMenuOpen(false);
+  };
+
+  const wakeUpAndResume = () => {
+    setIsSleepModeTriggered(false);
+    const video = videoRef.current;
+    if (video) {
+      video.play().catch(() => {});
+    }
+  };
+
+  const formatSleepTime = (seconds: number | null): string => {
+    if (seconds === null) return "";
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m}:${s < 10 ? "0" : ""}${s}`;
+  };
+
+  // PW XP: Accumulate active watch time every 5 seconds of playback
+  useEffect(() => {
+    if (!isPlaying) return;
+    const interval = setInterval(() => {
+      recordWatchTime(5, title);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [isPlaying, title]);
 
   // Initialize playback via native HTML5 video or HLS.js with multi-quality detection
   useEffect(() => {
@@ -474,6 +553,8 @@ function LecturePlayerView({
 
   const handleOpenPdf = (file: { name: string; url: string; proxyUrl?: string }) => {
     if (!file.url) return;
+    // Award PW XP for studying notes / DPP document
+    recordDocumentStudied(file.url, file.name);
     setPreviewPdf({
       name: file.name || "Lecture Notes",
       url: file.url,
@@ -527,10 +608,26 @@ function LecturePlayerView({
                 e.currentTarget.playbackRate = playbackSpeed;
               }}
               onPause={() => setIsPlaying(false)}
+              onEnded={() => {
+                setIsPlaying(false);
+                // Trigger auto sleep if end-of-lecture mode was selected
+                if (sleepTimerMinutes === "end_of_lecture") {
+                  setIsSleepModeTriggered(true);
+                  setSleepTimerMinutes(null);
+                }
+                // Award PW XP completion bonus
+                recordLectureComplete(lectureId, title);
+              }}
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (v.duration && v.currentTime / v.duration > 0.88) {
+                  recordLectureComplete(lectureId, title);
+                }
+              }}
             />
 
-            {/* Prominent centered Play overlay button when paused */}
-            {!isPlaying && (
+            {/* Prominent centered Play overlay button when paused & not in sleep mode */}
+            {!isPlaying && !isSleepModeTriggered && (
               <button
                 type="button"
                 onClick={handleTogglePlay}
@@ -541,15 +638,53 @@ function LecturePlayerView({
                 <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
               </button>
             )}
+
+            {/* Auto Sleep Mode Dimmed Screen Overlay */}
+            {isSleepModeTriggered && (
+              <div
+                onClick={wakeUpAndResume}
+                className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/95 p-6 text-center backdrop-blur-md animate-in fade-in duration-300 cursor-pointer"
+              >
+                <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 ring-2 ring-indigo-500/30">
+                  <Moon className="h-8 w-8 fill-current animate-pulse" />
+                </div>
+                <h3 className="text-base sm:text-lg font-bold text-white">Auto Sleep Activated</h3>
+                <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-400">
+                  Video paused automatically so you can rest. Tap anywhere to wake up and resume
+                  studying.
+                </p>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    wakeUpAndResume();
+                  }}
+                  className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-xl transition hover:scale-105 active:scale-95 cursor-pointer"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>Wake Up & Resume</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Quick Controls, Speed & Quality Toolbar */}
+          {/* Quick Controls, Speed, Auto Sleep & Quality Toolbar */}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-2 text-xs">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
                 <Zap className="h-3 w-3 fill-current" />
                 {isDirectMp4 ? "Direct HD Stream" : "High-Definition Stream"}
               </span>
+
+              {/* PW XP Earning Indicator */}
+              <span
+                className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-400"
+                title="Earn +10 XP every 2 minutes of active watch time!"
+              >
+                <Zap className="h-3 w-3 fill-current text-amber-400 animate-pulse" />
+                <span>+10 XP / 2m</span>
+              </span>
+
               {duration && <span className="text-muted-foreground">· Duration: {duration}</span>}
             </div>
 
@@ -596,8 +731,119 @@ function LecturePlayerView({
                 </button>
               ))}
 
+              {/* Auto Sleep Timer Button & Dropdown */}
+              <div className="relative ml-1" ref={sleepMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsSleepMenuOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    sleepSecondsRemaining !== null || sleepTimerMinutes !== null
+                      ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-300 font-semibold"
+                      : "border-border bg-surface-2 text-foreground hover:bg-surface hover:border-indigo-500/40"
+                  }`}
+                  title="Configure Auto Sleep Timer"
+                >
+                  <Moon
+                    className={`h-3 w-3 ${
+                      sleepSecondsRemaining !== null || sleepTimerMinutes !== null
+                        ? "fill-current text-indigo-400 animate-pulse"
+                        : "text-indigo-400"
+                    }`}
+                  />
+                  <span>
+                    {sleepSecondsRemaining !== null
+                      ? `Sleep: ${formatSleepTime(sleepSecondsRemaining)}`
+                      : sleepTimerMinutes === "end_of_lecture"
+                        ? "Sleep: End"
+                        : "Auto Sleep"}
+                  </span>
+                </button>
+
+                {isSleepMenuOpen && (
+                  <div className="absolute bottom-full right-0 mb-2 w-52 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1 flex items-center justify-between">
+                      <span>Auto Sleep Timer</span>
+                      <Moon className="h-3 w-3 text-indigo-400" />
+                    </div>
+
+                    {/* Active Timer Info & Extend Options */}
+                    {(sleepSecondsRemaining !== null || sleepTimerMinutes !== null) && (
+                      <div className="mb-1.5 rounded-lg bg-indigo-500/10 p-2 text-xs border border-indigo-500/20">
+                        <div className="flex items-center justify-between text-[11px] text-indigo-300 font-semibold mb-1">
+                          <span>Active Status:</span>
+                          <span>
+                            {sleepSecondsRemaining !== null
+                              ? `${formatSleepTime(sleepSecondsRemaining)} left`
+                              : "At End of Lecture"}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleExtendSleepTimer(15)}
+                            className="flex-1 rounded bg-indigo-500/20 py-1 text-[10px] font-bold text-indigo-300 hover:bg-indigo-500/30 cursor-pointer"
+                          >
+                            +15 Mins
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetSleepTimer(null)}
+                            className="flex-1 rounded bg-red-500/15 py-1 text-[10px] font-bold text-red-400 hover:bg-red-500/25 cursor-pointer"
+                          >
+                            Turn Off
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {[15, 30, 45, 60].map((mins) => {
+                      const isSelected = sleepTimerMinutes === mins;
+                      return (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => handleSetSleepTimer(mins)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                            isSelected
+                              ? "bg-indigo-600 text-white font-semibold"
+                              : "text-foreground hover:bg-surface-2"
+                          }`}
+                        >
+                          <span>{mins} minutes</span>
+                          {isSelected && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => handleSetSleepTimer("end_of_lecture")}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                        sleepTimerMinutes === "end_of_lecture"
+                          ? "bg-indigo-600 text-white font-semibold"
+                          : "text-foreground hover:bg-surface-2"
+                      }`}
+                    >
+                      <span>End of lecture</span>
+                      {sleepTimerMinutes === "end_of_lecture" && <Check className="h-3.5 w-3.5" />}
+                    </button>
+
+                    {sleepTimerMinutes !== null && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetSleepTimer(null)}
+                        className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition cursor-pointer border-t border-border/40 pt-1.5"
+                      >
+                        <span>Turn off timer</span>
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Multiple Quality Playback Selector */}
-              <div className="relative ml-2" ref={qualityMenuRef}>
+              <div className="relative ml-1" ref={qualityMenuRef}>
                 <button
                   type="button"
                   onClick={() => setIsQualityOpen((prev) => !prev)}

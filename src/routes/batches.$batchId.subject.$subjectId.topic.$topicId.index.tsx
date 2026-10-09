@@ -23,6 +23,7 @@ import {
   type ContentType,
   type ContentItem,
 } from "@/lib/api";
+import { recordDocumentStudied } from "@/lib/xp";
 import { Shell, PageTitle, Crumbs, Loading, ErrorBox, EmptyBox } from "@/components/shell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -175,7 +176,10 @@ function TopicPage() {
                 batchId={batchId}
                 subjectId={subjectId}
                 topicId={topicId}
-                onPreviewPdf={(pdf) => setPreviewPdf(pdf)}
+                onPreviewPdf={(pdf) => {
+                  recordDocumentStudied(pdf.url, pdf.name);
+                  setPreviewPdf(pdf);
+                }}
               />
             );
           }
@@ -183,7 +187,10 @@ function TopicPage() {
             <DocRow
               key={`${item._id}-${i}`}
               item={item}
-              onPreviewPdf={(pdf) => setPreviewPdf(pdf)}
+              onPreviewPdf={(pdf) => {
+                recordDocumentStudied(pdf.url, pdf.name);
+                setPreviewPdf(pdf);
+              }}
             />
           );
         })}
