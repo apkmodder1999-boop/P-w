@@ -86,14 +86,14 @@ export function EnrollButton({
   if (variant === "primary" || variant === "header") {
     if (enrolled) {
       return (
-        <div className="flex items-center gap-2">
+        <div className={`flex items-center gap-2 w-full sm:w-auto ${className}`}>
           <button
             type="button"
             onClick={handleEnrollClick}
-            className={`group inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-bold text-emerald-500 transition hover:bg-emerald-500/15 ${className}`}
+            className="group inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs font-bold text-emerald-500 transition hover:bg-emerald-500/15 active:scale-98 cursor-pointer"
             title="Click to unenroll"
           >
-            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 flex-none" />
             <span>Enrolled in Batch</span>
             {showUnenrollOption && (
               <span className="hidden group-hover:inline text-[10px] text-muted-foreground ml-1 underline underline-offset-2">
@@ -109,13 +109,13 @@ export function EnrollButton({
       <button
         type="button"
         onClick={handleEnrollClick}
-        className={`inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-bold text-primary-foreground shadow-sm transition hover:bg-primary/90 active:scale-98 ${
+        className={`inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-xs font-bold text-primary-foreground shadow-sm transition hover:bg-primary/90 active:scale-98 cursor-pointer ${
           justEnrolledAnim ? "ring-2 ring-emerald-500 animate-pulse" : ""
         } ${className}`}
       >
-        <GraduationCap className="h-4 w-4" />
+        <GraduationCap className="h-4 w-4 flex-none" />
         <span>Enroll Now (Free)</span>
-        <Sparkles className="h-3 w-3 opacity-80" />
+        <Sparkles className="h-3.5 w-3.5 opacity-80 flex-none" />
       </button>
     );
   }
@@ -127,9 +127,9 @@ export function EnrollButton({
         type="button"
         onClick={handleEnrollClick}
         title="Enrolled in this batch. Click to unenroll."
-        className={`group inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-500 transition hover:bg-emerald-500/20 ${className}`}
+        className={`group inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-500 transition hover:bg-emerald-500/20 active:scale-95 cursor-pointer ${className}`}
       >
-        <Check className="h-3 w-3 stroke-[3]" />
+        <Check className="h-3 w-3 stroke-[3] flex-none" />
         <span>Enrolled</span>
         {showUnenrollOption && (
           <span className="hidden group-hover:inline text-[9px] text-muted-foreground ml-0.5">
@@ -144,9 +144,9 @@ export function EnrollButton({
     <button
       type="button"
       onClick={handleEnrollClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg bg-primary/10 border border-primary/20 px-2.5 py-1 text-[11px] font-bold text-primary transition hover:bg-primary hover:text-primary-foreground hover:border-primary active:scale-95 ${className}`}
+      className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-primary/10 border border-primary/20 px-2.5 py-1 text-[11px] font-bold text-primary transition hover:bg-primary hover:text-primary-foreground hover:border-primary active:scale-95 cursor-pointer ${className}`}
     >
-      <GraduationCap className="h-3.5 w-3.5" />
+      <GraduationCap className="h-3.5 w-3.5 flex-none" />
       <span>Enroll Free</span>
     </button>
   );

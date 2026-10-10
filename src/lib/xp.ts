@@ -347,9 +347,13 @@ export function claimDailyStreakBonus(): { success: boolean; xpEarned: number } 
  * React hook to subscribe to real-time XP changes across the application
  */
 export function useXP() {
-  const [xpState, setXpState] = useState<XPState>(() => getXPState());
+  const [xpState, setXpState] = useState<XPState>(() => getInitialXPState());
+  const [isMounted, setIsMounted] = useState(false);
 
   useEffect(() => {
+    setXpState(getXPState());
+    setIsMounted(true);
+
     const handleUpdate = () => {
       setXpState(getXPState());
     };
@@ -361,7 +365,7 @@ export function useXP() {
     };
   }, []);
 
-  return xpState;
+  return { ...xpState, isMounted };
 }
 
 /**

@@ -25,11 +25,11 @@ export function XPHeaderButton({ onOpenModal }: { onOpenModal: () => void }) {
       title="View your PW XP, Study Streak & Level"
     >
       <Zap className="h-3.5 w-3.5 fill-current text-amber-400 animate-pulse" />
-      <span>{xp.totalXP} XP</span>
+      <span suppressHydrationWarning>{xp.totalXP} XP</span>
       <span className="text-muted-foreground">·</span>
       <span className="inline-flex items-center gap-0.5 text-orange-400">
         <Flame className="h-3.5 w-3.5 fill-current" />
-        <span>{xp.streakDays}d</span>
+        <span suppressHydrationWarning>{xp.streakDays}d</span>
       </span>
     </button>
   );

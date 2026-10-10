@@ -149,11 +149,12 @@ export function touchBatchAccess(batchId: string): void {
  * React hook for live enrolled batch state across the app
  */
 export function useEnrolledBatches() {
-  const [batches, setBatches] = useState<EnrolledBatch[]>(() => getEnrolledBatches());
+  const [batches, setBatches] = useState<EnrolledBatch[]>([]);
+  const [isMounted, setIsMounted] = useState(false);
 
   useEffect(() => {
-    // Initial fetch in case of hydration
     setBatches(getEnrolledBatches());
+    setIsMounted(true);
 
     const handleCustomChange = () => {
       setBatches(getEnrolledBatches());
@@ -176,10 +177,10 @@ export function useEnrolledBatches() {
 
   const isEnrolled = useCallback(
     (batchId?: string) => {
-      if (!batchId) return false;
+      if (!isMounted || !batchId) return false;
       return batches.some((b) => b.id === batchId);
     },
-    [batches],
+    [batches, isMounted],
   );
 
   const enroll = useCallback((batch: BatchEnrollInput) => {
@@ -196,7 +197,8 @@ export function useEnrolledBatches() {
 
   return {
     enrolledBatches: batches,
-    count: batches.length,
+    count: isMounted ? batches.length : 0,
+    isMounted,
     isEnrolled,
     enroll,
     unenroll,

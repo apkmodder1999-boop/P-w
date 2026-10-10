@@ -16,6 +16,21 @@ interface EnrolledBatchesSectionProps {
   onExploreAllBatches?: () => void;
 }
 
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
 function formatEnrolledDate(timestamp: number): string {
   try {
     const d = new Date(timestamp);
@@ -27,7 +42,7 @@ function formatEnrolledDate(timestamp: number): string {
     const diffDays = Math.floor(diffHours / 24);
     if (diffDays === 1) return "Enrolled yesterday";
     if (diffDays < 7) return `Enrolled ${diffDays} days ago`;
-    return `Enrolled ${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`;
+    return `Enrolled ${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   } catch {
     return "Enrolled";
   }
@@ -192,7 +207,7 @@ function EnrolledBatchCard({
               </>
             )}
             <span className="text-border">·</span>
-            <span className="text-emerald-500 font-semibold">
+            <span suppressHydrationWarning className="text-emerald-500 font-semibold">
               {formatEnrolledDate(batch.enrolledAt)}
             </span>
           </div>

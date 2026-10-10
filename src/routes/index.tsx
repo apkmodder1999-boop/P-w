@@ -33,15 +33,27 @@ export const Route = createFileRoute("/")({
 
 const PAGE = 24;
 
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
 function formatBatchDate(dateStr?: string): string {
   if (!dateStr) return "";
   try {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString("en-IN", {
-      month: "short",
-      year: "numeric",
-    });
+    return `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   } catch {
     return dateStr;
   }
@@ -52,16 +64,10 @@ function BatchesPage() {
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(PAGE);
 
-  // Tab State: "all" or "enrolled"
-  const [activeTab, setActiveTab] = useState<"all" | "enrolled">(() => {
-    if (typeof window !== "undefined") {
-      const param = new URLSearchParams(window.location.search).get("tab");
-      return param === "enrolled" ? "enrolled" : "all";
-    }
-    return "all";
-  });
+  // Tab State: "all" or "enrolled" - initial SSR/hydration render is consistently "all"
+  const [activeTab, setActiveTab] = useState<"all" | "enrolled">("all");
 
-  const { isEnrolled, count: enrolledCount } = useEnrolledBatches();
+  const { isEnrolled, count: enrolledCount, isMounted } = useEnrolledBatches();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["batches"],
@@ -69,8 +75,15 @@ function BatchesPage() {
     staleTime: 10 * 60 * 1000,
   });
 
-  // Listen to tab navigation events (e.g. from header "My Batches" button)
+  // On client mount, check URL query param and listen to tab events
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const param = new URLSearchParams(window.location.search).get("tab");
+      if (param === "enrolled") {
+        setActiveTab("enrolled");
+      }
+    }
+
     const handleTabEvent = (e: Event) => {
       const custom = e as CustomEvent<{ tab?: "all" | "enrolled" }>;
       if (custom.detail?.tab) {
@@ -191,17 +204,17 @@ function BatchesPage() {
               className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                 activeTab === "enrolled"
                   ? "bg-white/20 text-white"
-                  : enrolledCount > 0
+                  : isMounted && enrolledCount > 0
                     ? "bg-emerald-500/20 text-emerald-500"
                     : "bg-surface-2 text-muted-foreground"
               }`}
             >
-              {enrolledCount}
+              {isMounted ? enrolledCount : 0}
             </span>
           </button>
         </div>
 
-        {activeTab === "all" && enrolledCount > 0 && (
+        {activeTab === "all" && isMounted && enrolledCount > 0 && (
           <button
             type="button"
             onClick={() => handleSwitchTab("enrolled")}
@@ -222,7 +235,7 @@ function BatchesPage() {
       {activeTab === "all" && (
         <>
           {/* Quick Enrolled Bar for immediate continuation without switching tab */}
-          {enrolledCount > 0 && (
+          {isMounted && enrolledCount > 0 && (
             <EnrolledBatchesQuickBar onViewAllEnrolled={() => handleSwitchTab("enrolled")} />
           )}
 

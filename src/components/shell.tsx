@@ -64,7 +64,7 @@ export function Shell({ children }: { children: ReactNode }) {
 }
 
 function MyBatchesHeaderButton() {
-  const { count } = useEnrolledBatches();
+  const { count, isMounted } = useEnrolledBatches();
 
   const handleClick = (e: React.MouseEvent) => {
     if (typeof window !== "undefined") {
@@ -87,7 +87,7 @@ function MyBatchesHeaderButton() {
     >
       <GraduationCap className="h-3.5 w-3.5 text-primary" />
       <span className="hidden md:inline">My Batches</span>
-      {count > 0 && (
+      {isMounted && count > 0 && (
         <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white shadow-xs">
           {count}
         </span>

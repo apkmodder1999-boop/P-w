@@ -70,46 +70,50 @@ function BatchPage() {
 
       {/* Batch Overview & Enrollment Header Card */}
       {data && (
-        <div className="mb-8 overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-surface via-surface to-primary/5 p-5 shadow-xs sm:p-6">
-          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-start gap-4">
+        <div className="mb-6 sm:mb-8 overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-surface via-surface to-primary/5 p-4 sm:p-6 shadow-xs">
+          <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-start gap-3.5 sm:gap-4">
               {data.previewImage ? (
                 <img
                   src={data.previewImage}
                   alt={data.name}
-                  className="h-20 w-20 flex-none rounded-xl object-cover border border-border bg-surface-2 shadow-xs"
+                  className="h-16 w-16 sm:h-20 sm:w-20 flex-none rounded-xl object-cover border border-border bg-surface-2 shadow-xs"
                 />
               ) : (
-                <div className="flex h-20 w-20 flex-none items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary font-bold text-2xl">
+                <div className="flex h-16 w-16 sm:h-20 sm:w-20 flex-none items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary font-bold text-xl sm:text-2xl">
                   {data.name.slice(0, 2).toUpperCase()}
                 </div>
               )}
 
               <div className="min-w-0 flex-1">
-                <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+                <div className="mb-1 flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
                   {enrolled ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-500">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 sm:px-2.5 py-0.5 text-[10px] sm:text-[11px] font-bold text-emerald-500">
                       <CheckCircle2 className="h-3 w-3" />
-                      Enrolled Batch
+                      Enrolled
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 border border-primary/20 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 border border-primary/20 px-2 sm:px-2.5 py-0.5 text-[10px] sm:text-[11px] font-semibold text-primary">
                       <Sparkles className="h-3 w-3" />
                       Free Enrollment
                     </span>
                   )}
                   {data.language && (
-                    <span className="text-muted-foreground font-medium">{data.language}</span>
+                    <span className="text-muted-foreground font-medium text-[11px] sm:text-xs">
+                      {data.language}
+                    </span>
                   )}
                   {data.class && (
                     <>
                       <span className="text-border">·</span>
-                      <span className="text-muted-foreground font-medium">Class {data.class}</span>
+                      <span className="text-muted-foreground font-medium text-[11px] sm:text-xs">
+                        Class {data.class}
+                      </span>
                     </>
                   )}
                 </div>
 
-                <h1 className="text-lg font-bold text-foreground sm:text-xl leading-tight">
+                <h1 className="text-base sm:text-xl font-bold text-foreground leading-snug">
                   {data.name}
                 </h1>
 
@@ -120,7 +124,7 @@ function BatchPage() {
             </div>
 
             {/* Enrollment Action */}
-            <div className="flex flex-col items-start gap-2 border-t border-border/60 pt-4 md:border-t-0 md:pt-0 md:items-end flex-none">
+            <div className="flex flex-col items-stretch sm:items-start md:items-end gap-2 border-t border-border/60 pt-3.5 sm:pt-4 md:border-t-0 md:pt-0 flex-none w-full md:w-auto">
               <EnrollButton
                 batch={{
                   _id: data._id,
@@ -134,9 +138,10 @@ function BatchPage() {
                   feeTotal: data.feeTotal,
                 }}
                 variant="primary"
+                className="w-full sm:w-auto"
                 showUnenrollOption={true}
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[11px] text-muted-foreground text-center sm:text-left md:text-right">
                 {enrolled
                   ? "Saved to your Enrolled Batches dashboard."
                   : "Enroll to save to My Batches and track progress."}
