@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const PIMAXER_HTTPS = "https://a.pimaxer.in";
-const PIMAXER_HTTP = "http://a.pimaxer.in";
 
 function buildStreamUrl(url?: string): string {
   if (!url) return "";
@@ -56,7 +55,6 @@ async function handler({ request }: { request: Request }) {
   if (parentId) {
     const endpoints = [
       `${PIMAXER_HTTPS}/v1/video-url-details?parentId=${parentId}&childId=${childId}`,
-      `${PIMAXER_HTTP}/v1/video-url-details?parentId=${parentId}&childId=${childId}`,
     ];
 
     for (const ep of endpoints) {
@@ -109,10 +107,7 @@ async function handler({ request }: { request: Request }) {
   }
 
   // 2. Fallback: Check PiMaxer public cached endpoint /v1/videos/{childId}
-  const videoEndpoints = [
-    `${PIMAXER_HTTPS}/v1/videos/${childId}`,
-    `${PIMAXER_HTTP}/v1/videos/${childId}`,
-  ];
+  const videoEndpoints = [`${PIMAXER_HTTPS}/v1/videos/${childId}`];
 
   for (const ep of videoEndpoints) {
     try {

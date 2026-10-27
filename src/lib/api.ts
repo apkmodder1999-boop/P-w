@@ -1,4 +1,4 @@
-export const API_BASE = "http://a.pimaxer.in";
+export const API_BASE = "https://a.pimaxer.in";
 
 /**
  * Normalizes an API URL to match the current page protocol (e.g. upgrades http:// to https://
@@ -558,7 +558,7 @@ export async function fetchBatchDetails(batchId: string) {
 }
 
 /**
- * Normalizes content types for the Heroku proxy endpoint:
+ * Normalizes content types for the PiMaxer upstream API:
  * Videos -> videos
  * notes -> notes (ensures attachments are populated by upstream API)
  * DppNotes -> DppNotes (ensures DPP attachments are populated by upstream API)

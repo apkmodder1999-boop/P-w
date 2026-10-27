@@ -1,12 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const UPSTREAM_PIMAXER_HTTPS = "https://a.pimaxer.in";
-const UPSTREAM_PIMAXER_HTTP = "http://a.pimaxer.in";
 const UPSTREAM_PENPENCIL = "https://api.penpencil.co";
 
 /**
  * Same-origin fallback proxy for PW APIs.
- * Routes strictly through http://a.pimaxer.in and https://a.pimaxer.in.
+ * Routes strictly through https://a.pimaxer.in.
  */
 async function handler({ request, params }: { request: Request; params: Record<string, string> }) {
   const rawSplat = params["_splat"] ?? "";
@@ -33,8 +32,6 @@ async function handler({ request, params }: { request: Request; params: Record<s
   const targets = [
     `${UPSTREAM_PIMAXER_HTTPS}/${splat}${cleanSearch}`,
     `${UPSTREAM_PIMAXER_HTTPS}/${normalizedSplat}${cleanSearch}`,
-    `${UPSTREAM_PIMAXER_HTTP}/${splat}${cleanSearch}`,
-    `${UPSTREAM_PIMAXER_HTTP}/${normalizedSplat}${cleanSearch}`,
     `${UPSTREAM_PENPENCIL}/${splat}${cleanSearch}`,
   ];
 
