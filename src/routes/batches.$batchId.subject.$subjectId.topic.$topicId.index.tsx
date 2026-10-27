@@ -418,12 +418,17 @@ function DocRow({
     return (
       <div className="space-y-3">
         {homeworks.map((hw, idx) => {
+          const hwTitle = (hw.topic || item.topic || item.name || "Class Notes").trim();
           const hwFiles: { name: string; url: string; proxyUrl: string }[] = [];
           for (const a of hw.attachmentIds ?? []) {
             const url = attachmentUrl(a);
             if (url) {
+              const cleanName =
+                a.name && !/^[a-f0-9-]{16,}(\.pdf)?$/i.test(a.name) && !/^document\d*/i.test(a.name)
+                  ? a.name
+                  : hwTitle;
               hwFiles.push({
-                name: a.name ?? hw.topic ?? "Document",
+                name: cleanName,
                 url,
                 proxyUrl: attachmentProxyUrl(url),
               });
@@ -440,13 +445,13 @@ function DocRow({
                   : undefined;
           if (directHwUrl && /^https?:\/\//i.test(directHwUrl)) {
             hwFiles.push({
-              name: hw.topic ?? "Document",
+              name: hwTitle,
               url: directHwUrl,
               proxyUrl: attachmentProxyUrl(directHwUrl),
             });
           }
 
-          const title = hw.topic ?? hwFiles[0]?.name ?? "Notes";
+          const title = hwTitle;
 
           return (
             <div

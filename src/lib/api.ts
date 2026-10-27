@@ -719,6 +719,18 @@ export function attachmentProxyUrl(url?: string): string {
   return url;
 }
 
+function isGenericOrIdName(val?: string): boolean {
+  if (!val) return true;
+  const s = val.trim().toLowerCase();
+  const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(\.pdf)?$/i;
+  if (uuidPattern.test(s)) return true;
+  // Long hex strings (MongoDB / AWS hash)
+  if (/^[a-f0-9]{16,}(\.pdf)?$/i.test(s)) return true;
+  // Generic placeholders
+  if (/^(document|attachment|file|homework|notes|pdf)[-_0-9]*(\.pdf)?$/i.test(s)) return true;
+  return false;
+}
+
 export function itemAttachments(item: ContentItem): {
   name: string;
   url: string;
@@ -727,19 +739,24 @@ export function itemAttachments(item: ContentItem): {
   const out: { name: string; url: string; proxyUrl: string }[] = [];
   const seen = new Set<string>();
 
+  const fallbackItemTitle = (item.topic || item.name || "Class Notes").trim();
+
   const add = (name: string, url?: string) => {
     if (!url || seen.has(url)) return;
     seen.add(url);
+    const resolvedName = isGenericOrIdName(name) ? fallbackItemTitle : name;
     out.push({
-      name: name || "Attachment",
+      name: resolvedName || "Class Notes",
       url,
       proxyUrl: attachmentProxyUrl(url),
     });
   };
 
   for (const hw of item.homeworkIds ?? []) {
+    const hwTitle = (hw.topic || item.topic || item.name || "Class Notes").trim();
     for (const a of hw.attachmentIds ?? []) {
-      add(a.name ?? hw.topic ?? "Class Notes", attachmentUrl(a));
+      const candidateName = !isGenericOrIdName(a.name) ? a.name! : hwTitle;
+      add(candidateName, attachmentUrl(a));
     }
     const hwRecord = hw as Record<string, unknown>;
     const directHwUrl =
@@ -751,12 +768,13 @@ export function itemAttachments(item: ContentItem): {
             ? (hwRecord["fileUrl"] as string)
             : undefined;
     if (directHwUrl && /^https?:\/\//i.test(directHwUrl)) {
-      add(hw.topic ?? "Class Notes", directHwUrl);
+      add(hwTitle, directHwUrl);
     }
   }
 
   for (const a of item.attachmentIds ?? []) {
-    add(a.name ?? item.topic ?? "Attachment", attachmentUrl(a));
+    const candidateName = !isGenericOrIdName(a.name) ? a.name! : fallbackItemTitle;
+    add(candidateName, attachmentUrl(a));
   }
 
   return out;

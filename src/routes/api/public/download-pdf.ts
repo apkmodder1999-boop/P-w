@@ -25,9 +25,10 @@ async function handler({ request }: { request: Request }) {
     const headers = new Headers();
     headers.set("Content-Type", upstream.headers.get("content-type") || "application/pdf");
     // Force browser to download as file with clean filename
+    const asciiName = filename.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "");
     headers.set(
       "Content-Disposition",
-      `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
     );
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Cache-Control", "public, max-age=86400");
