@@ -38,8 +38,9 @@ async function handler({ request }: { request: Request }) {
   const queryToken = url.searchParams.get("token") || "";
   const headers: Record<string, string> = {
     accept: "application/json",
-    origin: "https://pw.learntopper.in",
-    referer: "https://pw.learntopper.in/",
+    "client-type": "WEB",
+    origin: "https://peedablu.com",
+    referer: "https://peedablu.com/",
     "user-agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
   };
@@ -51,10 +52,10 @@ async function handler({ request }: { request: Request }) {
       : `Bearer ${queryToken}`;
   }
 
-  // 1. Primary: Use official endpoint https://a.pimaxer.in/v1/video-url-details?parentId={parentId}&childId={childId}
+  // 1. Primary: Use official endpoint https://a.pimaxer.in/v1/video-url-details?parentId={parentId}&childId={childId}&batchId={parentId}
   if (parentId) {
     const endpoints = [
-      `${PIMAXER_HTTPS}/v1/video-url-details?parentId=${parentId}&childId=${childId}`,
+      `${PIMAXER_HTTPS}/v1/video-url-details?parentId=${parentId}&childId=${childId}&batchId=${parentId}`,
     ];
 
     for (const ep of endpoints) {

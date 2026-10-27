@@ -140,23 +140,34 @@ function LecturePage() {
       itemData?.videoDetails?.id,
     ],
     queryFn: async () => {
-      // 1. If explicit videoId passed in search params, query with parentId
-      if (searchVideoId && searchVideoId.trim()) {
-        const v = await fetchVideoById(searchVideoId.trim(), batchId);
-        if (v?.videoUrl) return v;
+      // 1. PRIMARY: Top-level Lecture ID (item._id) is required for /v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
+      const topLevelLectureId = itemData?._id || itemData?.id || lectureId;
+      if (topLevelLectureId) {
+        const vDirect = await fetchVideoById(topLevelLectureId, batchId);
+        if (vDirect?.videoUrl) return vDirect;
       }
 
-      // 2. Try nested videoDetails ID from itemData with parentId
-      const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id;
-      if (nestedId && nestedId !== searchVideoId) {
+      // 2. Direct URL from itemData if already available
+      if (
+        itemData?.url &&
+        (itemData.url.includes("/stream/") ||
+          itemData.url.includes("/v1/hls/") ||
+          itemData.url.endsWith(".mp4"))
+      ) {
+        return {
+          _id: topLevelLectureId,
+          videoUrl: itemData.url,
+          name: itemData.topic || itemData.name || itemData.videoDetails?.name,
+          duration: itemData.duration || itemData.videoDetails?.duration,
+          image: itemData.image || itemData.videoDetails?.image,
+        };
+      }
+
+      // 3. Fallback: try nested videoDetails._id only if top-level lecture ID didn't resolve
+      const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id || searchVideoId;
+      if (nestedId && nestedId !== topLevelLectureId) {
         const vNested = await fetchVideoById(nestedId, batchId);
         if (vNested?.videoUrl) return vNested;
-      }
-
-      // 3. Try lectureId directly with parentId (bachhaID)
-      if (lectureId && lectureId !== searchVideoId && lectureId !== nestedId) {
-        const vDirect = await fetchVideoById(lectureId, batchId);
-        if (vDirect?.videoUrl) return vDirect;
       }
 
       // 4. Try videoId extracted from any stream or manifest URL
@@ -164,12 +175,7 @@ function LecturePage() {
         extractVideoId(itemData?.url) ||
         extractVideoId(itemData?.videoDetails?.videoUrl) ||
         extractVideoId(itemData?.videoUrl);
-      if (
-        extractedId &&
-        extractedId !== lectureId &&
-        extractedId !== nestedId &&
-        extractedId !== searchVideoId
-      ) {
+      if (extractedId && extractedId !== topLevelLectureId && extractedId !== nestedId) {
         const vExtracted = await fetchVideoById(extractedId, batchId);
         if (vExtracted?.videoUrl) return vExtracted;
       }
@@ -178,12 +184,12 @@ function LecturePage() {
       const playback = await resolvePlayback(
         batchId,
         subjectId,
-        nestedId || lectureId,
+        topLevelLectureId,
         itemData?.videoDetails?.videoUrl || itemData?.videoUrl || itemData?.url,
       );
       if (playback?.src) {
         return {
-          _id: nestedId || lectureId,
+          _id: topLevelLectureId,
           videoUrl: playback.src,
           name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
           duration: itemData?.videoDetails?.duration || itemData?.duration,

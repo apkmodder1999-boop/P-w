@@ -891,10 +891,13 @@ export async function fetchVideoById(
   if (parentId) {
     try {
       const directRes = await fetchWithTimeout(
-        `https://a.pimaxer.in/v1/video-url-details?parentId=${parentId}&childId=${cleanId}`,
+        `https://a.pimaxer.in/v1/video-url-details?parentId=${parentId}&childId=${cleanId}&batchId=${parentId}`,
         {
           headers: {
             accept: "application/json",
+            "client-type": "WEB",
+            referer: "https://peedablu.com/",
+            origin: "https://peedablu.com",
             ...authHeader,
           },
         },
