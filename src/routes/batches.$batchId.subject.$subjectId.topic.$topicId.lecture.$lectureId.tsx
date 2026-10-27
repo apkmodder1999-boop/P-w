@@ -621,19 +621,17 @@ function LecturePlayerView({
               }}
             />
 
-            {/* Prominent centered Play overlay button when paused & not in sleep mode (touch-safe for mobile) */}
+            {/* Prominent centered Play overlay button when paused & not in sleep mode */}
             {!isPlaying && !isSleepModeTriggered && (
-              <div className="absolute inset-0 pointer-events-none z-20 flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={handleTogglePlay}
-                  className="pointer-events-auto flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary active:scale-95 cursor-pointer"
-                  title="Play video"
-                  aria-label="Play video"
-                >
-                  <Play className="h-7 w-7 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
+                title="Play video"
+                aria-label="Play video"
+              >
+                <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
+              </button>
             )}
 
             {/* Auto Sleep Mode Dimmed Screen Overlay */}
@@ -665,245 +663,226 @@ function LecturePlayerView({
             )}
           </div>
 
-          {/* Quick Controls, Speed, Auto Sleep & Quality Toolbar (Mobile Optimized) */}
-          <div className="mt-3 space-y-2 px-1 sm:px-2 text-xs">
-            {/* Top Info Badges Line */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] sm:text-[11px] font-semibold text-emerald-400">
-                  <Zap className="h-3 w-3 fill-current" />
-                  {isDirectMp4 ? "Direct HD Stream" : "High-Definition Stream"}
-                </span>
+          {/* Quick Controls, Speed, Auto Sleep & Quality Toolbar */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                <Zap className="h-3 w-3 fill-current" />
+                {isDirectMp4 ? "Direct HD Stream" : "High-Definition Stream"}
+              </span>
 
-                {/* PW XP Earning Indicator */}
-                <span
-                  className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] sm:text-[11px] font-semibold text-amber-400"
-                  title="Earn +1 XP every 2 minutes of active watch time!"
-                >
-                  <Zap className="h-3 w-3 fill-current text-amber-400 animate-pulse" />
-                  <span>+1 XP / 2m</span>
-                </span>
-              </div>
+              {/* PW XP Earning Indicator */}
+              <span
+                className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-400"
+                title="Earn 1 XP every 1 minute of active video watch time!"
+              >
+                <Zap className="h-3 w-3 fill-current text-amber-400 animate-pulse" />
+                <span>+1 XP / min</span>
+              </span>
 
-              {duration && (
-                <span className="text-[11px] text-muted-foreground font-medium">
-                  Duration: {duration}
-                </span>
-              )}
+              {duration && <span className="text-muted-foreground">· Duration: {duration}</span>}
             </div>
 
-            {/* Bottom Controls Line: Seek, Speed & Auto Sleep */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              {/* Skip backward and forward */}
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Skip backward 10s */}
+              <button
+                type="button"
+                onClick={() => handleSeek(-10)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                title="Rewind 10 seconds"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>10s</span>
+              </button>
+
+              {/* Skip forward 10s */}
+              <button
+                type="button"
+                onClick={() => handleSeek(10)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                title="Forward 10 seconds"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>10s</span>
+              </button>
+
+              {/* Speed controls */}
+              <span className="text-muted-foreground text-[11px] ml-1">Speed:</span>
+              {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setPlaybackSpeed(s);
+                    if (videoRef.current) videoRef.current.playbackRate = s;
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+                    playbackSpeed === s
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "bg-surface-2 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {s}x
+                </button>
+              ))}
+
+              {/* Auto Sleep Timer Button & Dropdown */}
+              <div className="relative ml-1" ref={sleepMenuRef}>
                 <button
                   type="button"
-                  onClick={() => handleSeek(-10)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface active:scale-95 cursor-pointer"
-                  title="Rewind 10 seconds"
+                  onClick={() => setIsSleepMenuOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    sleepSecondsRemaining !== null || sleepTimerMinutes !== null
+                      ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-300 font-semibold"
+                      : "border-border bg-surface-2 text-foreground hover:bg-surface hover:border-indigo-500/40"
+                  }`}
+                  title="Configure Auto Sleep Timer"
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>10s</span>
+                  <Moon
+                    className={`h-3 w-3 ${
+                      sleepSecondsRemaining !== null || sleepTimerMinutes !== null
+                        ? "fill-current text-indigo-400 animate-pulse"
+                        : "text-indigo-400"
+                    }`}
+                  />
+                  <span>
+                    {sleepSecondsRemaining !== null
+                      ? `Sleep: ${formatSleepTime(sleepSecondsRemaining)}`
+                      : sleepTimerMinutes === "end_of_lecture"
+                        ? "Sleep: End"
+                        : "Auto Sleep"}
+                  </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleSeek(10)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface active:scale-95 cursor-pointer"
-                  title="Forward 10 seconds"
-                >
-                  <RotateCw className="h-3 w-3" />
-                  <span>10s</span>
-                </button>
-              </div>
+                {isSleepMenuOpen && (
+                  <div className="absolute bottom-full right-0 mb-2 w-52 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1 flex items-center justify-between">
+                      <span>Auto Sleep Timer</span>
+                      <Moon className="h-3 w-3 text-indigo-400" />
+                    </div>
 
-              <div className="flex items-center gap-2">
-                {/* Speed controls */}
-                <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-surface-2/60 p-0.5">
-                  {[1, 1.25, 1.5, 2].map((s) => (
+                    {/* Active Timer Info & Extend Options */}
+                    {(sleepSecondsRemaining !== null || sleepTimerMinutes !== null) && (
+                      <div className="mb-1.5 rounded-lg bg-indigo-500/10 p-2 text-xs border border-indigo-500/20">
+                        <div className="flex items-center justify-between text-[11px] text-indigo-300 font-semibold mb-1">
+                          <span>Active Status:</span>
+                          <span>
+                            {sleepSecondsRemaining !== null
+                              ? `${formatSleepTime(sleepSecondsRemaining)} left`
+                              : "At End of Lecture"}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleExtendSleepTimer(15)}
+                            className="flex-1 rounded bg-indigo-500/20 py-1 text-[10px] font-bold text-indigo-300 hover:bg-indigo-500/30 cursor-pointer"
+                          >
+                            +15 Mins
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetSleepTimer(null)}
+                            className="flex-1 rounded bg-red-500/15 py-1 text-[10px] font-bold text-red-400 hover:bg-red-500/25 cursor-pointer"
+                          >
+                            Turn Off
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {[15, 30, 45, 60].map((mins) => {
+                      const isSelected = sleepTimerMinutes === mins;
+                      return (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => handleSetSleepTimer(mins)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                            isSelected
+                              ? "bg-indigo-600 text-white font-semibold"
+                              : "text-foreground hover:bg-surface-2"
+                          }`}
+                        >
+                          <span>{mins} minutes</span>
+                          {isSelected && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      );
+                    })}
+
                     <button
-                      key={s}
                       type="button"
-                      onClick={() => {
-                        setPlaybackSpeed(s);
-                        if (videoRef.current) videoRef.current.playbackRate = s;
-                      }}
-                      className={`rounded px-1.5 py-0.5 text-[10px] sm:text-[11px] font-medium transition cursor-pointer ${
-                        playbackSpeed === s
-                          ? "bg-primary text-primary-foreground font-semibold"
-                          : "text-muted-foreground hover:text-foreground"
+                      onClick={() => handleSetSleepTimer("end_of_lecture")}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                        sleepTimerMinutes === "end_of_lecture"
+                          ? "bg-indigo-600 text-white font-semibold"
+                          : "text-foreground hover:bg-surface-2"
                       }`}
                     >
-                      {s}x
+                      <span>End of lecture</span>
+                      {sleepTimerMinutes === "end_of_lecture" && <Check className="h-3.5 w-3.5" />}
                     </button>
-                  ))}
-                </div>
 
-                {/* Auto Sleep Timer Button & Dropdown */}
-                <div className="relative" ref={sleepMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => setIsSleepMenuOpen((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                      sleepSecondsRemaining !== null || sleepTimerMinutes !== null
-                        ? "border-indigo-500/60 bg-indigo-500/20 text-indigo-300 font-semibold"
-                        : "border-border bg-surface-2 text-foreground hover:bg-surface hover:border-indigo-500/40"
-                    }`}
-                    title="Configure Auto Sleep Timer"
-                  >
-                    <Moon
-                      className={`h-3 w-3 ${
-                        sleepSecondsRemaining !== null || sleepTimerMinutes !== null
-                          ? "fill-current text-indigo-400 animate-pulse"
-                          : "text-indigo-400"
-                      }`}
-                    />
-                    <span className="hidden xs:inline">
-                      {sleepSecondsRemaining !== null
-                        ? `Sleep: ${formatSleepTime(sleepSecondsRemaining)}`
-                        : sleepTimerMinutes === "end_of_lecture"
-                          ? "Sleep: End"
-                          : "Auto Sleep"}
-                    </span>
-                    <span className="xs:hidden">
-                      {sleepSecondsRemaining !== null
-                        ? formatSleepTime(sleepSecondsRemaining)
-                        : "Sleep"}
-                    </span>
-                  </button>
-
-                  {isSleepMenuOpen && (
-                    <div className="absolute bottom-full right-0 mb-2 w-52 max-w-[calc(100vw-24px)] rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95">
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1 flex items-center justify-between">
-                        <span>Auto Sleep Timer</span>
-                        <Moon className="h-3 w-3 text-indigo-400" />
-                      </div>
-
-                      {/* Active Timer Info & Extend Options */}
-                      {(sleepSecondsRemaining !== null || sleepTimerMinutes !== null) && (
-                        <div className="mb-1.5 rounded-lg bg-indigo-500/10 p-2 text-xs border border-indigo-500/20">
-                          <div className="flex items-center justify-between text-[11px] text-indigo-300 font-semibold mb-1">
-                            <span>Active Status:</span>
-                            <span>
-                              {sleepSecondsRemaining !== null
-                                ? `${formatSleepTime(sleepSecondsRemaining)} left`
-                                : "At End of Lecture"}
-                            </span>
-                          </div>
-                          <div className="flex gap-1.5 mt-1">
-                            <button
-                              type="button"
-                              onClick={() => handleExtendSleepTimer(15)}
-                              className="flex-1 rounded bg-indigo-500/20 py-1 text-[10px] font-bold text-indigo-300 hover:bg-indigo-500/30 cursor-pointer"
-                            >
-                              +15 Mins
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSetSleepTimer(null)}
-                              className="flex-1 rounded bg-red-500/15 py-1 text-[10px] font-bold text-red-400 hover:bg-red-500/25 cursor-pointer"
-                            >
-                              Turn Off
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {[15, 30, 45, 60].map((mins) => {
-                        const isSelected = sleepTimerMinutes === mins;
-                        return (
-                          <button
-                            key={mins}
-                            type="button"
-                            onClick={() => handleSetSleepTimer(mins)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                              isSelected
-                                ? "bg-indigo-600 text-white font-semibold"
-                                : "text-foreground hover:bg-surface-2"
-                            }`}
-                          >
-                            <span>{mins} minutes</span>
-                            {isSelected && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                        );
-                      })}
-
+                    {sleepTimerMinutes !== null && (
                       <button
                         type="button"
-                        onClick={() => handleSetSleepTimer("end_of_lecture")}
-                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                          sleepTimerMinutes === "end_of_lecture"
-                            ? "bg-indigo-600 text-white font-semibold"
-                            : "text-foreground hover:bg-surface-2"
-                        }`}
+                        onClick={() => handleSetSleepTimer(null)}
+                        className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition cursor-pointer border-t border-border/40 pt-1.5"
                       >
-                        <span>End of lecture</span>
-                        {sleepTimerMinutes === "end_of_lecture" && (
-                          <Check className="h-3.5 w-3.5" />
-                        )}
+                        <span>Turn off timer</span>
+                        <X className="h-3.5 w-3.5" />
                       </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
-                      {sleepTimerMinutes !== null && (
+              {/* Multiple Quality Playback Selector */}
+              <div className="relative ml-1" ref={qualityMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsQualityOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
+                  title="Select playback quality"
+                >
+                  <SlidersHorizontal className="h-3 w-3 text-primary" />
+                  <span>Quality: {activeQualityLabel}</span>
+                </button>
+
+                {isQualityOpen && (
+                  <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
+                      Stream Quality
+                    </div>
+                    {(qualityLevels.length > 0
+                      ? qualityLevels
+                      : [
+                          { label: "Auto (Adaptive)", height: 9999, index: -1 },
+                          { label: "1080p FHD", height: 1080, index: 1080 },
+                          { label: "720p HD", height: 720, index: 720 },
+                          { label: "480p SD", height: 480, index: 480 },
+                          { label: "360p Data Saver", height: 360, index: 360 },
+                        ]
+                    ).map((q) => {
+                      const isSelected = currentQualityIndex === q.index;
+                      return (
                         <button
+                          key={`${q.label}-${q.index}`}
                           type="button"
-                          onClick={() => handleSetSleepTimer(null)}
-                          className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition cursor-pointer border-t border-border/40 pt-1.5"
+                          onClick={() => handleQualityChange(q)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                            isSelected
+                              ? "bg-primary text-primary-foreground font-semibold"
+                              : "text-foreground hover:bg-surface-2"
+                          }`}
                         >
-                          <span>Turn off timer</span>
-                          <X className="h-3.5 w-3.5" />
+                          <span>{q.label}</span>
+                          {isSelected && <Check className="h-3.5 w-3.5" />}
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Multiple Quality Playback Selector */}
-                <div className="relative ml-1" ref={qualityMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => setIsQualityOpen((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
-                    title="Select playback quality"
-                  >
-                    <SlidersHorizontal className="h-3 w-3 text-primary" />
-                    <span>Quality: {activeQualityLabel}</span>
-                  </button>
-
-                  {isQualityOpen && (
-                    <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
-                        Stream Quality
-                      </div>
-                      {(qualityLevels.length > 0
-                        ? qualityLevels
-                        : [
-                            { label: "Auto (Adaptive)", height: 9999, index: -1 },
-                            { label: "1080p FHD", height: 1080, index: 1080 },
-                            { label: "720p HD", height: 720, index: 720 },
-                            { label: "480p SD", height: 480, index: 480 },
-                            { label: "360p Data Saver", height: 360, index: 360 },
-                          ]
-                      ).map((q) => {
-                        const isSelected = currentQualityIndex === q.index;
-                        return (
-                          <button
-                            key={`${q.label}-${q.index}`}
-                            type="button"
-                            onClick={() => handleQualityChange(q)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                              isSelected
-                                ? "bg-primary text-primary-foreground font-semibold"
-                                : "text-foreground hover:bg-surface-2"
-                            }`}
-                          >
-                            <span>{q.label}</span>
-                            {isSelected && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </div>

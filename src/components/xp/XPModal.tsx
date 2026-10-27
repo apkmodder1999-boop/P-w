@@ -189,7 +189,7 @@ export function XPModal({
                   <span className="h-1.5 w-1.5 rounded-full bg-primary" />
                   Watch Video Lectures
                 </span>
-                <span className="font-semibold text-foreground">+1 XP / 2 mins</span>
+                <span className="font-semibold text-foreground">+1 XP / min</span>
               </div>
               <div className="flex items-center justify-between text-muted-foreground">
                 <span className="flex items-center gap-2">

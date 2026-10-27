@@ -264,8 +264,8 @@ export function awardXP(
 }
 
 /**
- * Records watch time seconds and awards XP strictly at PW rate:
- * 1 XP per 2 minutes (120 seconds) of actual video watched.
+ * Records watch time seconds and awards XP strictly at rate:
+ * 1 XP per minute (60 seconds) of actual video watched.
  */
 export function recordWatchTime(secondsWatched: number, lectureTitle?: string): number {
   if (secondsWatched <= 0) return 0;
@@ -273,18 +273,19 @@ export function recordWatchTime(secondsWatched: number, lectureTitle?: string): 
   const oldTotalSec = current.watchSecondsTotal || 0;
   const newTotalSec = oldTotalSec + secondsWatched;
 
-  const oldMilestones = Math.floor(oldTotalSec / 120);
-  const newMilestones = Math.floor(newTotalSec / 120);
+  const oldMilestones = Math.floor(oldTotalSec / 60);
+  const newMilestones = Math.floor(newTotalSec / 60);
   const milestoneDiff = newMilestones - oldMilestones;
 
   current.watchSecondsTotal = newTotalSec;
   saveXPState(current);
 
   if (milestoneDiff > 0) {
-    // Exactly 1 XP per 2 minutes (120 seconds)
+    // Exactly 1 XP per 1 minute (60 seconds)
     const xpGained = milestoneDiff * 1;
     const titleSnippet = lectureTitle ? ` "${lectureTitle.slice(0, 28)}…"` : "";
-    awardXP(xpGained, `Watched 2 mins of lecture${titleSnippet}`);
+    const minText = milestoneDiff > 1 ? `${milestoneDiff} mins` : "1 min";
+    awardXP(xpGained, `Watched ${minText} of lecture${titleSnippet}`);
     return xpGained;
   }
   return 0;
