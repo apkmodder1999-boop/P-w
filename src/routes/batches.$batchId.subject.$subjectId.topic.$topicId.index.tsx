@@ -25,7 +25,7 @@ import {
 } from "@/lib/api";
 import { recordDocumentStudied } from "@/lib/xp";
 import { Shell, PageTitle, Crumbs, Loading, ErrorBox, EmptyBox } from "@/components/shell";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PdfOptionsDialog, type PdfItem } from "@/components/pdf/PdfOptionsDialog";
 
 const TABS: { key: ContentType; label: string }[] = [
   { key: "Videos", label: "Lectures" },
@@ -73,11 +73,7 @@ function TopicPage() {
           ? "DppNotes"
           : "Videos";
   const [tab, setTab] = useState<ContentType>(initialTab);
-  const [previewPdf, setPreviewPdf] = useState<{
-    name: string;
-    url: string;
-    proxyUrl: string;
-  } | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<PdfItem | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["content", batchId, subjectId, topicId, tab, slug],
@@ -200,30 +196,8 @@ function TopicPage() {
         })}
       </div>
 
-      {/* PDF In-App Preview Dialog */}
-      <Dialog open={!!previewPdf} onOpenChange={(open) => !open && setPreviewPdf(null)}>
-        <DialogContent className="max-w-4xl w-[95vw] h-[85vh] p-4 sm:p-6 flex flex-col gap-3">
-          <DialogHeader className="flex flex-row items-center justify-between pb-2 border-b border-border">
-            <div className="min-w-0 flex-1 pr-4">
-              <DialogTitle className="text-sm sm:text-base font-semibold truncate">
-                {previewPdf?.name ?? "PDF Document"}
-              </DialogTitle>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Streamed via secure same-origin proxy
-              </p>
-            </div>
-          </DialogHeader>
-          <div className="flex-1 w-full h-full min-h-0 bg-surface-2 rounded-lg overflow-hidden border border-border">
-            {previewPdf && (
-              <iframe
-                src={previewPdf.proxyUrl || previewPdf.url}
-                className="w-full h-full border-0"
-                title={previewPdf.name}
-              />
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* PDF Options Dialog: Save PDF & Open Direct */}
+      <PdfOptionsDialog pdf={previewPdf} onClose={() => setPreviewPdf(null)} />
     </Shell>
   );
 }

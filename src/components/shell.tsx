@@ -13,43 +13,45 @@ export function Shell({ children }: { children: ReactNode }) {
   const [xpModalOpen, setXpModalOpen] = useState(false);
 
   return (
-    <div className="min-h-screen">
-      <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-          <Link to="/" className="flex items-center gap-2">
+    <div className="min-h-screen overflow-x-hidden max-w-full">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur max-w-full overflow-x-hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-3 sm:px-4 py-2">
+          <Link to="/" className="flex items-center gap-2 min-w-0 shrink">
             <img
               src={LOGO_SRC}
               alt="Learn Topper logo"
-              className="h-8 w-8 rounded-lg object-cover"
+              className="h-7 w-7 rounded-lg object-cover shrink-0"
               loading="lazy"
             />
-            <span className="text-sm font-bold uppercase tracking-wide">Learn Topper</span>
+            <span className="text-xs sm:text-sm font-bold uppercase tracking-wide truncate">
+              Learn Topper
+            </span>
           </Link>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* My Enrolled Batches Header Shortcut */}
             <MyBatchesHeaderButton />
 
             {/* PW Student XP & Study Streak Button */}
             <XPHeaderButton onOpenModal={() => setXpModalOpen(true)} />
 
-            {/* UI Color Theme Selector: Dark (black + dark blue) & Light (white + ultra sky blue) */}
+            {/* UI Color Theme Selector: Small as a rice single-icon toggle */}
             <ThemeSwitch />
 
             <a
               href={TELEGRAM_URL}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3.5 py-1.5 text-xs font-semibold text-primary transition hover:bg-primary/20"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary transition hover:bg-primary/20 shrink-0"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Join Telegram</span>
+              <Send className="h-3 w-3" />
+              <span>Telegram</span>
             </a>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 pb-20 pt-6">{children}</main>
+      <main className="mx-auto max-w-6xl px-3 sm:px-4 pb-20 pt-5">{children}</main>
 
       {/* PW XP Profile Modal */}
       <XPModal open={xpModalOpen} onOpenChange={setXpModalOpen} />
@@ -82,13 +84,13 @@ function MyBatchesHeaderButton() {
     <Link
       to="/"
       onClick={handleClick}
-      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-xs transition hover:border-primary/50 hover:bg-surface-2"
+      className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface px-1.5 sm:px-2 text-[11px] font-bold text-foreground shadow-xs transition hover:border-primary/50 hover:bg-surface-2 shrink-0"
       title="View My Enrolled Batches"
     >
-      <GraduationCap className="h-3.5 w-3.5 text-primary" />
+      <GraduationCap className="h-3 w-3 text-primary shrink-0" />
       <span className="hidden md:inline">My Batches</span>
       {isMounted && count > 0 && (
-        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white shadow-xs">
+        <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white shadow-xs">
           {count}
         </span>
       )}
@@ -100,41 +102,19 @@ function ThemeSwitch() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div
-      role="group"
-      aria-label="Theme options"
-      className="flex items-center rounded-xl border border-border bg-surface p-1 text-xs font-medium shadow-xs"
+    <button
+      type="button"
+      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+      title={theme === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+      className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-surface text-foreground transition hover:border-primary/50 hover:bg-surface-2 active:scale-95 shadow-xs shrink-0 cursor-pointer"
+      aria-label="Toggle dark/light theme"
     >
-      <button
-        type="button"
-        onClick={() => setTheme("dark")}
-        title="Dark (Black + Dark Blue)"
-        className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition-all ${
-          theme === "dark"
-            ? "bg-primary text-primary-foreground shadow-xs font-semibold"
-            : "text-muted-foreground hover:text-foreground hover:bg-surface-2"
-        }`}
-      >
-        <span className="h-2 w-2 rounded-full bg-[#020617] ring-1 ring-[#2563eb]" />
-        <Moon className="h-3.5 w-3.5" />
-        <span className="text-[11px] font-semibold">Dark</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setTheme("light")}
-        title="Light (White + Ultra Sky Blue)"
-        className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition-all ${
-          theme === "light"
-            ? "bg-primary text-primary-foreground shadow-xs font-semibold"
-            : "text-muted-foreground hover:text-foreground hover:bg-surface-2"
-        }`}
-      >
-        <span className="h-2 w-2 rounded-full bg-[#ffffff] ring-1 ring-[#0284c7]" />
-        <Sun className="h-3.5 w-3.5" />
-        <span className="text-[11px] font-semibold">Light</span>
-      </button>
-    </div>
+      {theme === "dark" ? (
+        <Sun className="h-3.5 w-3.5 text-amber-400 transition-transform duration-200 hover:rotate-45" />
+      ) : (
+        <Moon className="h-3.5 w-3.5 text-sky-500 transition-transform duration-200 hover:-rotate-12" />
+      )}
+    </button>
   );
 }
 

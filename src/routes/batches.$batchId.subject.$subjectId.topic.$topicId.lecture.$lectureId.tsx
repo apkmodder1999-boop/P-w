@@ -35,7 +35,7 @@ import {
 } from "@/lib/api";
 import { recordWatchTime, recordLectureComplete, recordDocumentStudied } from "@/lib/xp";
 import { Shell, Crumbs, ErrorBox } from "@/components/shell";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PdfOptionsDialog, type PdfItem } from "@/components/pdf/PdfOptionsDialog";
 
 export const Route = createFileRoute(
   "/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId",
@@ -334,12 +334,8 @@ function LecturePlayerView({
   const [isQualityOpen, setIsQualityOpen] = useState(false);
   const qualityMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // In-app PDF preview modal state (no open in new tab, no download)
-  const [previewPdf, setPreviewPdf] = useState<{
-    name: string;
-    url: string;
-    proxyUrl?: string;
-  } | null>(null);
+  // PDF options modal state (Save PDF & Open Direct)
+  const [previewPdf, setPreviewPdf] = useState<PdfItem | null>(null);
 
   // Close menus when clicking outside
   useEffect(() => {
@@ -1006,28 +1002,8 @@ function LecturePlayerView({
         </div>
       )}
 
-      {/* In-App PDF Document Modal */}
-      <Dialog open={Boolean(previewPdf)} onOpenChange={(open) => !open && setPreviewPdf(null)}>
-        <DialogContent className="max-w-4xl h-[85vh] p-4 flex flex-col bg-surface border-border">
-          <DialogHeader className="flex flex-row items-center justify-between pb-2 pr-6">
-            <div className="min-w-0 flex-1">
-              <DialogTitle className="text-sm sm:text-base font-semibold truncate">
-                {previewPdf?.name ?? "PDF Document"}
-              </DialogTitle>
-              <p className="text-[11px] text-muted-foreground mt-0.5">In-app document viewer</p>
-            </div>
-          </DialogHeader>
-          <div className="flex-1 w-full h-full min-h-0 bg-surface-2 rounded-lg overflow-hidden border border-border">
-            {previewPdf && (
-              <iframe
-                src={previewPdf.proxyUrl || previewPdf.url}
-                className="w-full h-full border-0"
-                title={previewPdf.name}
-              />
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* PDF Options Modal: Save PDF & Open Direct */}
+      <PdfOptionsDialog pdf={previewPdf} onClose={() => setPreviewPdf(null)} />
     </div>
   );
 }
