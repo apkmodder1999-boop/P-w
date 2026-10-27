@@ -92,6 +92,21 @@ function LecturePage() {
               i.id === searchVideoId)),
       );
       if (!found) {
+        const dppVids = await fetchContent(batchId, subjectId, "DppVideos", topicId, 1);
+        found = dppVids.find(
+          (i) =>
+            i._id === lectureId ||
+            i.id === lectureId ||
+            i.videoDetails?._id === lectureId ||
+            i.videoDetails?.id === lectureId ||
+            (searchVideoId &&
+              (i.videoDetails?._id === searchVideoId ||
+                i.videoDetails?.id === searchVideoId ||
+                i._id === searchVideoId ||
+                i.id === searchVideoId)),
+        );
+      }
+      if (!found) {
         const dpp = await fetchContent(batchId, subjectId, "DppNotes", topicId, 1);
         found = dpp.find(
           (i) =>
@@ -110,8 +125,7 @@ function LecturePage() {
     },
   });
 
-  // 2. Query direct S3 MP4 stream: /v1/videos/{videoId}
-  // Base URL is http://a.pimaxer.in
+  // 2. Query direct stream via A.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}
   const {
     data: videoData,
     isLoading: videoLoading,
@@ -119,28 +133,29 @@ function LecturePage() {
   } = useQuery({
     queryKey: [
       "lecture-video-stream",
+      batchId,
       lectureId,
       searchVideoId,
       itemData?.videoDetails?._id,
       itemData?.videoDetails?.id,
     ],
     queryFn: async () => {
-      // 1. If explicit videoId passed in search params, query immediately
+      // 1. If explicit videoId passed in search params, query with parentId
       if (searchVideoId && searchVideoId.trim()) {
-        const v = await fetchVideoById(searchVideoId.trim());
+        const v = await fetchVideoById(searchVideoId.trim(), batchId);
         if (v?.videoUrl) return v;
       }
 
-      // 2. Try nested videoDetails ID from itemData
+      // 2. Try nested videoDetails ID from itemData with parentId
       const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id;
       if (nestedId && nestedId !== searchVideoId) {
-        const vNested = await fetchVideoById(nestedId);
+        const vNested = await fetchVideoById(nestedId, batchId);
         if (vNested?.videoUrl) return vNested;
       }
 
-      // 3. Try lectureId directly (if it's a video ID)
+      // 3. Try lectureId directly with parentId (bachhaID)
       if (lectureId && lectureId !== searchVideoId && lectureId !== nestedId) {
-        const vDirect = await fetchVideoById(lectureId);
+        const vDirect = await fetchVideoById(lectureId, batchId);
         if (vDirect?.videoUrl) return vDirect;
       }
 
@@ -155,7 +170,7 @@ function LecturePage() {
         extractedId !== nestedId &&
         extractedId !== searchVideoId
       ) {
-        const vExtracted = await fetchVideoById(extractedId);
+        const vExtracted = await fetchVideoById(extractedId, batchId);
         if (vExtracted?.videoUrl) return vExtracted;
       }
 

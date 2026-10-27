@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 
 const TABS: { key: ContentType; label: string }[] = [
   { key: "Videos", label: "Lectures" },
+  { key: "DppVideos", label: "DPP Videos" },
   { key: "notes", label: "Notes" },
   { key: "DppNotes", label: "DPPs" },
   { key: "Test", label: "Tests" },
@@ -44,12 +45,13 @@ export const Route = createFileRoute("/batches/$batchId/subject/$subjectId/topic
       { title: "Chapter content — PHYSICS WALLAH" },
       {
         name: "description",
-        content: "Lectures, notes, DPP PDFs and online tests for this chapter.",
+        content: "Lectures, DPP videos, notes, DPP PDFs and online tests for this chapter.",
       },
       { property: "og:title", content: "Chapter content — PHYSICS WALLAH" },
       {
         property: "og:description",
-        content: "Watch lectures, view chapter PDFs, or attempt practice tests.",
+        content:
+          "Watch lectures, DPP video solutions, view chapter PDFs, or attempt practice tests.",
       },
     ],
   }),
@@ -65,9 +67,11 @@ function TopicPage() {
     name?.toLowerCase().includes("book") ||
     name?.toLowerCase().includes("sheet")
       ? "notes"
-      : name?.toLowerCase().includes("dpp")
-        ? "DppNotes"
-        : "Videos";
+      : name?.toLowerCase().includes("dpp video")
+        ? "DppVideos"
+        : name?.toLowerCase().includes("dpp")
+          ? "DppNotes"
+          : "Videos";
   const [tab, setTab] = useState<ContentType>(initialTab);
   const [previewPdf, setPreviewPdf] = useState<{
     name: string;
@@ -157,7 +161,7 @@ function TopicPage() {
 
       <div className="grid gap-3">
         {items.map((item, i) => {
-          if (tab === "Videos") {
+          if (tab === "Videos" || tab === "DppVideos") {
             return (
               <VideoRow
                 key={`${item._id}-${i}`}

@@ -2,7 +2,6 @@ import { createFileRoute } from "@tanstack/react-router";
 
 const PIMAXER_HTTPS = "https://a.pimaxer.in";
 const PIMAXER_HTTP = "http://a.pimaxer.in";
-const UPSTREAM = "http://a.pimaxer.in/v1/videos/video-url-details";
 
 function buildStreamUrl(url?: string): string {
   if (!url) return "";
@@ -19,16 +18,97 @@ function buildStreamUrl(url?: string): string {
 
 /**
  * Server-side proxy for video details and MP4 stream resolution.
+ * Uses official endpoint:
+ * https://a.pimaxer.in/v1/video-url-details?parentId={parentId}&childId={childId}
  */
 async function handler({ request }: { request: Request }) {
   const url = new URL(request.url);
-  const parentId = url.searchParams.get("parentId");
-  const childId = url.searchParams.get("childId") || url.searchParams.get("videoId");
+  const parentId = url.searchParams.get("parentId") || url.searchParams.get("bachhaID") || "";
+  const childId =
+    url.searchParams.get("childId") ||
+    url.searchParams.get("lectureid") ||
+    url.searchParams.get("videoId") ||
+    "";
+
   if (!childId) {
-    return json({ error: "Missing childId/videoId" }, 400);
+    return json({ error: "Missing childId/lectureid" }, 400);
   }
 
-  // 1. Try a.pimaxer.in endpoints
+  // Extract client Authorization header or query token if provided
+  const authHeader = request.headers.get("authorization") || "";
+  const queryToken = url.searchParams.get("token") || "";
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    origin: "https://pw.learntopper.in",
+    referer: "https://pw.learntopper.in/",
+    "user-agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+  };
+  if (authHeader) {
+    headers["authorization"] = authHeader;
+  } else if (queryToken) {
+    headers["authorization"] = queryToken.startsWith("Bearer ")
+      ? queryToken
+      : `Bearer ${queryToken}`;
+  }
+
+  // 1. Primary: Use official endpoint https://a.pimaxer.in/v1/video-url-details?parentId={parentId}&childId={childId}
+  if (parentId) {
+    const endpoints = [
+      `${PIMAXER_HTTPS}/v1/video-url-details?parentId=${parentId}&childId=${childId}`,
+      `${PIMAXER_HTTP}/v1/video-url-details?parentId=${parentId}&childId=${childId}`,
+    ];
+
+    for (const ep of endpoints) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(ep, {
+          signal: controller.signal,
+          headers,
+        });
+        clearTimeout(timeout);
+        if (res.ok) {
+          const body = (await res.json()) as {
+            success?: boolean;
+            data?: {
+              _id?: string;
+              id?: string;
+              videoUrl?: string;
+              url?: string;
+              name?: string;
+              image?: string;
+              duration?: string;
+              types?: string[];
+            };
+            videoUrl?: string;
+            url?: string;
+          };
+          const rawUrl = body?.data?.videoUrl || body?.data?.url || body?.videoUrl || body?.url;
+          if (rawUrl) {
+            const streamUrl = buildStreamUrl(rawUrl);
+            return json(
+              {
+                success: true,
+                data: {
+                  _id: childId,
+                  id: childId,
+                  ...body.data,
+                  videoUrl: streamUrl,
+                  url: streamUrl,
+                },
+              },
+              200,
+            );
+          }
+        }
+      } catch {
+        /* try next */
+      }
+    }
+  }
+
+  // 2. Fallback: Check PiMaxer public cached endpoint /v1/videos/{childId}
   const videoEndpoints = [
     `${PIMAXER_HTTPS}/v1/videos/${childId}`,
     `${PIMAXER_HTTP}/v1/videos/${childId}`,
@@ -37,14 +117,10 @@ async function handler({ request }: { request: Request }) {
   for (const ep of videoEndpoints) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const timeout = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(ep, {
         signal: controller.signal,
-        headers: {
-          accept: "application/json",
-          "user-agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-        },
+        headers,
       });
       clearTimeout(timeout);
       if (res.ok) {
@@ -54,14 +130,16 @@ async function handler({ request }: { request: Request }) {
             _id?: string;
             id?: string;
             videoUrl?: string;
+            url?: string;
             name?: string;
             image?: string;
             duration?: string;
             types?: string[];
           };
         };
-        if (body?.data?.videoUrl) {
-          const streamUrl = buildStreamUrl(body.data.videoUrl);
+        const rawUrl = body?.data?.videoUrl || body?.data?.url;
+        if (rawUrl) {
+          const streamUrl = buildStreamUrl(rawUrl);
           return json(
             {
               success: true,
@@ -76,37 +154,11 @@ async function handler({ request }: { request: Request }) {
         }
       }
     } catch {
-      /* try next endpoint */
+      /* try next */
     }
   }
 
-  // 2. Fallback to video-url-details
-  if (parentId) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const res = await fetch(`${UPSTREAM}?parentId=${parentId}&childId=${childId}`, {
-          headers: {
-            accept: "application/json",
-            origin: "https://pw.learntopper.in",
-            referer: "https://pw.learntopper.in/",
-            "user-agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
-          },
-        });
-        const body = (await res.json()) as {
-          success?: boolean;
-          error?: string;
-          data?: { url?: string };
-        };
-        if (res.ok && body?.data?.url && !body.error) return json(body, 200);
-      } catch {
-        /* retry */
-      }
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-    }
-  }
-
-  return json({ error: "Upstream unavailable" }, 502);
+  return json({ error: "Upstream video details unavailable" }, 502);
 }
 
 function json(body: unknown, status: number) {
