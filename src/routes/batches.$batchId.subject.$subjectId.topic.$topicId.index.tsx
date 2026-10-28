@@ -264,7 +264,7 @@ function VideoRow({
         <Link
           to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
           params={{ batchId, subjectId, topicId, lectureId }}
-          search={{ videoId: videoDetailsId, title: item.topic || item.name }}
+          search={{ title: item.topic || item.name }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow transition hover:bg-primary/90"
         >
           <Play className="h-3 w-3 fill-current" />
