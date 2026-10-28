@@ -131,14 +131,7 @@ function LecturePage() {
     isLoading: videoLoading,
     refetch: refetchVideo,
   } = useQuery({
-    queryKey: [
-      "lecture-video-stream",
-      batchId,
-      lectureId,
-      searchVideoId,
-      itemData?.videoDetails?._id,
-      itemData?.videoDetails?.id,
-    ],
+    queryKey: ["lecture-video-stream", batchId, lectureId, itemData?._id],
     queryFn: async () => {
       // 1. PRIMARY: Top-level Lecture ID (item._id) is required for /v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
       const topLevelLectureId = itemData?._id || itemData?.id || lectureId;
@@ -161,23 +154,6 @@ function LecturePage() {
           duration: itemData.duration || itemData.videoDetails?.duration,
           image: itemData.image || itemData.videoDetails?.image,
         };
-      }
-
-      // 3. Fallback: try nested videoDetails._id only if top-level lecture ID didn't resolve
-      const nestedId = itemData?.videoDetails?._id || itemData?.videoDetails?.id || searchVideoId;
-      if (nestedId && nestedId !== topLevelLectureId) {
-        const vNested = await fetchVideoById(nestedId, batchId);
-        if (vNested?.videoUrl) return vNested;
-      }
-
-      // 4. Try videoId extracted from any stream or manifest URL
-      const extractedId =
-        extractVideoId(itemData?.url) ||
-        extractVideoId(itemData?.videoDetails?.videoUrl) ||
-        extractVideoId(itemData?.videoUrl);
-      if (extractedId && extractedId !== topLevelLectureId && extractedId !== nestedId) {
-        const vExtracted = await fetchVideoById(extractedId, batchId);
-        if (vExtracted?.videoUrl) return vExtracted;
       }
 
       // 5. Fallback to resolvePlayback

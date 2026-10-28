@@ -213,11 +213,10 @@ function VideoRow({
   subjectId: string;
   topicId: string;
 }) {
-  // Use top-level lecture item._id as primary lectureId (required for video-url-details)
-  const lectureId = item._id || item.id || item.videoDetails?._id || item.videoDetails?.id;
-  const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id;
+  // Strictly use top-level lecture item._id (data._id) as primary lectureId
+  const lectureId = item._id || item.id;
   const thumb = item.videoDetails?.image || item.image;
-  const title = item.videoDetails?.name || item.topic || item.name || "Lecture Video";
+  const title = item.topic || item.name || item.videoDetails?.name || "Lecture Video";
   const duration = item.videoDetails?.duration || item.duration;
   const status = item.videoDetails?.status || item.status;
 
@@ -226,7 +225,7 @@ function VideoRow({
       <Link
         to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
         params={{ batchId, subjectId, topicId, lectureId }}
-        search={{ videoId: videoDetailsId, title: item.topic || item.name }}
+        search={{ title: item.topic || item.name }}
         className="flex items-center gap-4 min-w-0 flex-1"
       >
         {thumb ? (
