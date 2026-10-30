@@ -205,17 +205,6 @@ async function fetchWithTimeout(
   }
 }
 
-/** Same-origin fallback for API calls the upstream blocks by referring domain. */
-function proxied(url: string) {
-  try {
-    const u = new URL(url);
-    const pathname = u.pathname.startsWith("/radha") ? u.pathname.slice(6) : u.pathname;
-    return `/api/public/pw${pathname}${u.search}`;
-  } catch {
-    return `/api/public/pw/${url}`;
-  }
-}
-
 /** Helper to read optional student token from client storage */
 export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -243,32 +232,14 @@ export function setStoredToken(token: string) {
 async function getJSON<T>(url: string): Promise<T> {
   const safeUrl = normalizeApiUrl(url);
   const token = getStoredToken();
-  const requestHeaders: Record<string, string> = {};
+  const requestHeaders: Record<string, string> = {
+    accept: "application/json",
+  };
   if (token) {
     requestHeaders["authorization"] = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
   }
 
-  // 1. Try same-origin server proxy first (ensures complete attachment keys without CORS/whitelist blocks)
-  try {
-    const proxyUrl = proxied(safeUrl);
-    const res = await fetchWithTimeout(proxyUrl, { headers: requestHeaders }, 10000);
-    if (res.ok) {
-      const data = await res.json();
-      return data as T;
-    }
-    if (res.status === 401) {
-      const errJson = await res.json().catch(() => null);
-      const msg =
-        errJson?.error?.message || errJson?.message || "Token expired / Unauthorised Access";
-      throw new Error(
-        `Upstream server session expired (${msg}). The Learn-Topper and PW public proxy token must be renewed.`,
-      );
-    }
-  } catch (e) {
-    if ((e as Error).message?.includes("Upstream server session expired")) throw e;
-  }
-
-  // 2. Fallback to direct URL (only if not an auth failure)
+  // Direct fetch to a.pimaxer.in (no proxy)
   try {
     const res = await fetchWithTimeout(safeUrl, { headers: requestHeaders }, 10000);
     if (res.ok) {
@@ -280,7 +251,7 @@ async function getJSON<T>(url: string): Promise<T> {
       const msg =
         errJson?.error?.message || errJson?.message || "Token expired / Unauthorised Access";
       throw new Error(
-        `Upstream server session expired (${msg}). The Learn-Topper and PW public proxy token must be renewed.`,
+        `Upstream server session expired (${msg}). The Learn-Topper and PW public token must be renewed.`,
       );
     }
   } catch (e) {
@@ -707,16 +678,7 @@ export function attachmentUrl(a?: Attachment) {
 }
 
 export function attachmentProxyUrl(url?: string): string {
-  if (!url) return "";
-  if (url.startsWith("http://") || url.startsWith("https://")) {
-    try {
-      const u = new URL(url);
-      return `/api/public/stream/${u.host}${u.pathname}${u.search}`;
-    } catch {
-      return url;
-    }
-  }
-  return url;
+  return url || "";
 }
 
 function isGenericOrIdName(val?: string): boolean {
@@ -791,10 +753,9 @@ export function youtubeId(url?: string) {
   return m?.[1];
 }
 
-/** Rewrites an absolute media URL to our same-origin streaming proxy (adds CORS + auth passthrough). */
-export function proxyStream(absoluteUrl: string) {
-  const u = new URL(absoluteUrl);
-  return `/api/public/stream/${u.host}${u.pathname}${u.search}`;
+/** Directly uses media URL without proxying */
+export function proxyStream(absoluteUrl: string): string {
+  return absoluteUrl;
 }
 
 export type Playback = {
@@ -880,17 +841,14 @@ export function getContentDuration(
   return videoData?.duration || item?.videoDetails?.duration || item?.duration;
 }
 
-const VIDEO_DETAILS_URL = "/api/public/video-url";
-
 const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 
 export const PRIMARY_STREAM_HOST = "https://a.pimaxer.in/stream";
 
 /**
- * Fetches video metadata and direct MP4 streaming URL by video ID and parent/batch ID:
- * 1) https://a.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}
- * 2) Same-origin proxy /api/public/video-url?parentId={batchId}&childId={lectureId}
- * 3) https://a.pimaxer.in/v1/videos/{videoId} (direct CORS fetch with access-control-allow-origin: *)
+ * Fetches video metadata and direct MP4 streaming URL by video ID and parent/batch ID directly from a.pimaxer.in:
+ * 1) https://a.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
+ * 2) https://a.pimaxer.in/v1/videos/{videoId} (direct CORS fetch with access-control-allow-origin: *)
  */
 export async function fetchVideoById(
   videoId: string,
@@ -942,35 +900,6 @@ export async function fetchVideoById(
     } catch {
       /* fallback */
     }
-
-    // 1b. Try through same-origin server proxy /api/public/video-url
-    try {
-      const proxyRes = await fetchWithTimeout(
-        `${VIDEO_DETAILS_URL}?parentId=${parentId}&childId=${cleanId}`,
-        {
-          headers: authHeader,
-        },
-        8000,
-      );
-      if (proxyRes.ok) {
-        const json = (await proxyRes.json()) as {
-          success?: boolean;
-          data?: VideoDetails & { url?: string };
-        };
-        const rawUrl = json?.data?.videoUrl || json?.data?.url;
-        if (rawUrl && typeof rawUrl === "string") {
-          const streamUrl = buildPimaxerStreamUrl(rawUrl);
-          return {
-            _id: cleanId,
-            id: cleanId,
-            ...json.data,
-            videoUrl: streamUrl,
-          };
-        }
-      }
-    } catch {
-      /* fallback */
-    }
   }
 
   // 2. Direct fetch to https://a.pimaxer.in/v1/videos/{videoId}
@@ -996,25 +925,6 @@ export async function fetchVideoById(
     }
   } catch {
     /* fallback */
-  }
-
-  // 3. Fallback to local proxy /api/public/video-url with childId
-  try {
-    const res = await fetch(`${VIDEO_DETAILS_URL}?childId=${cleanId}`, {
-      headers: authHeader,
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-      if (json?.data) {
-        const vid = { ...json.data };
-        if (vid.videoUrl) {
-          vid.videoUrl = buildPimaxerStreamUrl(vid.videoUrl);
-        }
-        return vid;
-      }
-    }
-  } catch {
-    // ignore
   }
 
   return null;
@@ -1108,33 +1018,12 @@ export async function resolvePlayback(
     }
   }
 
-  // 4. Try resolving via local video-url details proxy
-  try {
-    const res = await fetch(`${VIDEO_DETAILS_URL}?parentId=${batchId}&childId=${lectureId}`);
-    if (res.ok) {
-      const json = (await res.json()) as {
-        error?: string;
-        data?: { url?: string; videoUrl?: string };
-      };
-      const raw = json?.data?.videoUrl || json?.data?.url;
-      if (raw && !json.error) {
-        const cleanRaw = normalizeVideoUrl(raw);
-        return {
-          src: cleanRaw,
-          isDirectMp4: cleanRaw.endsWith(".mp4") || cleanRaw.includes("/stream/"),
-        };
-      }
-    }
-  } catch {
-    /* fall through */
-  }
-
   if (directUrl) {
     const cleanUrl = normalizeVideoUrl(directUrl);
     if (cleanUrl.endsWith(".mp4") || cleanUrl.includes("/stream/")) {
       return { src: cleanUrl, isDirectMp4: true };
     }
-    return { src: proxyStream(toHls(directUrl)) };
+    return { src: toHls(directUrl) };
   }
   return undefined;
 }
