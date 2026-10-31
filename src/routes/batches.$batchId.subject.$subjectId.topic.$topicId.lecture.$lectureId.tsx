@@ -134,19 +134,46 @@ function LecturePage() {
   } = useQuery({
     queryKey: ["lecture-video-stream", batchId, lectureId, itemData?._id],
     queryFn: async () => {
-      // 1. PRIMARY: Strictly fetch stream URL via dedicated stream resolver endpoint
       const topLevelLectureId = itemData?._id || itemData?.id || lectureId;
+
+      // 1. PRIMARY: Strictly fetch stream URL via dedicated stream resolver endpoint
       if (topLevelLectureId) {
-        const vDirect = await fetchVideoById(topLevelLectureId, batchId);
-        if (vDirect?.videoUrl) return vDirect;
+        try {
+          const vDirect = await fetchVideoById(topLevelLectureId, batchId);
+          if (vDirect?.videoUrl) return vDirect;
+        } catch {
+          // ignore and fall back
+        }
       }
 
       // 2. Dedicated resolvePlayback endpoint
-      const playback = await resolvePlayback(batchId, subjectId, topLevelLectureId);
-      if (playback?.src) {
+      try {
+        const playback = await resolvePlayback(batchId, subjectId, topLevelLectureId);
+        if (playback?.src) {
+          return {
+            _id: topLevelLectureId,
+            videoUrl: playback.src,
+            name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
+            duration: itemData?.videoDetails?.duration || itemData?.duration,
+            image: itemData?.videoDetails?.image || itemData?.image,
+          };
+        }
+      } catch {
+        // ignore and fall back
+      }
+
+      // 3. FALLBACK: Item content url or direct stream path
+      const fallbackUrl =
+        itemData?.url ||
+        itemData?.videoDetails?.videoUrl ||
+        (itemData?.videoDetails?._id
+          ? `https://a.pimaxer.in/stream/${itemData.videoDetails._id}/video.mp4`
+          : undefined);
+
+      if (fallbackUrl) {
         return {
           _id: topLevelLectureId,
-          videoUrl: playback.src,
+          videoUrl: fallbackUrl,
           name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
           duration: itemData?.videoDetails?.duration || itemData?.duration,
           image: itemData?.videoDetails?.image || itemData?.image,

@@ -611,6 +611,10 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
         const duration = item.videoDetails?.duration || item.duration || "";
         const lectureId = item._id || item.id;
         const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id || "";
+        const fallbackUrl =
+          item.url ||
+          item.videoDetails?.videoUrl ||
+          (videoDetailsId ? `https://a.pimaxer.in/stream/${videoDetailsId}/video.mp4` : "");
 
         return `
           <div class="item-row">
@@ -626,7 +630,7 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}')">
+            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}')">
               ▶ Play
             </button>
           </div>
@@ -832,7 +836,10 @@ function applyPlayerMode(mode) {
         }
       });
     } else if (el.mainVideoPlayer) {
-      // Direct MP4 or Safari native HLS
+      // Direct MP4 (from fallback or direct MP4 stream)
+      if (el.playerQualitySelect) {
+        el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
+      }
       el.mainVideoPlayer.src = streamUrl;
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
@@ -869,9 +876,11 @@ window.playVideoDirect = async function (
   encodedTitle,
   _videoDetailsId = "",
   encodedDuration = "",
+  encodedFallbackUrl = "",
 ) {
   const title = decodeURIComponent(encodedTitle);
   const duration = decodeURIComponent(encodedDuration || "");
+  const fallbackUrl = decodeURIComponent(encodedFallbackUrl || "");
 
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
@@ -884,37 +893,69 @@ window.playVideoDirect = async function (
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
   }
 
+  let streamUrl = "";
+
+  // 1. PRIMARY: Call official stream URL resolver endpoint
   try {
     const res = await apiGet(
       `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
     );
-    const streamUrl = res?.data?.url || res?.data?.videoUrl || res?.videoUrl || res?.url;
+    streamUrl = res?.data?.url || res?.data?.videoUrl || res?.videoUrl || res?.url || "";
+  } catch (primaryErr) {
+    console.warn("Primary /v1/video-url-details failed, attempting fallback:", primaryErr);
+  }
 
-    if (!streamUrl) throw new Error("Playback stream URL not returned from endpoint.");
+  // 2. FALLBACK: Only if primary failed or didn't return streamUrl
+  if (!streamUrl) {
+    const item = state.contentPagination.items.find(
+      (i) =>
+        (i._id || i.id) === lectureId ||
+        (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
+    );
 
-    state.activePlayback = {
-      batchId,
-      lectureId,
-      title,
-      duration,
-      streamUrl,
-    };
+    const candidateFallback =
+      fallbackUrl ||
+      item?.url ||
+      item?.videoDetails?.videoUrl ||
+      (_videoDetailsId ? `https://a.pimaxer.in/stream/${_videoDetailsId}/video.mp4` : "") ||
+      (item?.videoDetails?._id
+        ? `https://a.pimaxer.in/stream/${item.videoDetails._id}/video.mp4`
+        : "");
 
-    if (el.playerOpenLinkBtn) {
-      el.playerOpenLinkBtn.href = streamUrl;
-      el.playerOpenLinkBtn.style.display = "inline-flex";
-    }
-
-    el.videoLoadingSpinner.style.display = "none";
-
-    // Apply active player mode (defaults to html5 for working speed & quality)
-    applyPlayerMode(state.playerMode || "html5");
-  } catch (err) {
-    el.videoLoadingSpinner.style.display = "none";
-    if (el.playerDurationText) {
-      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Error: ${escapeHtml(err.message)}</span>`;
+    if (candidateFallback) {
+      streamUrl = candidateFallback;
+      console.info(
+        "Primary endpoint failed. Successfully activated fallback stream URL:",
+        streamUrl,
+      );
     }
   }
+
+  if (!streamUrl) {
+    el.videoLoadingSpinner.style.display = "none";
+    if (el.playerDurationText) {
+      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Playback stream URL not found in primary endpoint or fallback.</span>`;
+    }
+    return;
+  }
+
+  state.activePlayback = {
+    batchId,
+    lectureId,
+    title,
+    duration,
+    streamUrl,
+  };
+
+  if (el.playerOpenLinkBtn) {
+    el.playerOpenLinkBtn.href = streamUrl;
+    el.playerOpenLinkBtn.style.display = "inline-flex";
+  }
+
+  el.videoLoadingSpinner.style.display = "none";
+
+  // Apply active player mode (defaults to html5 for working speed & quality)
+  applyPlayerMode(state.playerMode || "html5");
 };
 
 // Mode switch click events
