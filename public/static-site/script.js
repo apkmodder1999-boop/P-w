@@ -45,15 +45,9 @@ const el = {
   videoModalTitle: document.getElementById("videoModalTitle"),
   closeVideoBtn: document.getElementById("closeVideoBtn"),
   mainIframePlayer: document.getElementById("mainIframePlayer"),
-  mainVideoPlayer: document.getElementById("mainVideoPlayer"),
   videoLoadingSpinner: document.getElementById("videoLoadingSpinner"),
-  iframeModeBtn: document.getElementById("iframeModeBtn"),
-  html5ModeBtn: document.getElementById("html5ModeBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
   playerOpenLinkBtn: document.getElementById("playerOpenLinkBtn"),
-  playerQualityContainer: document.getElementById("playerQualityContainer"),
-  playerQualitySelect: document.getElementById("playerQualitySelect"),
-  playerSpeedContainer: document.getElementById("playerSpeedContainer"),
   // PDF Modal
   pdfModal: document.getElementById("pdfModal"),
   pdfModalTopTitle: document.getElementById("pdfModalTopTitle"),
@@ -758,63 +752,12 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-/**
- * Dedicated Stream Resolver (100% matched to PW / PiMaxer specs):
- * Step 1: GET https://a.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
- *         (childId = item._id, Top-Level lecture ID)
- *         Video URL extracted from: data.videoUrl or data.url
- * Step 2: Fallback 1 - GET https://a.pimaxer.in/v1/videos/{videoDetails._id}
- * Step 3: Fallback 2 - Master HLS: https://a.pimaxer.in/stream/{videoDetails._id}/hls/master.m3u8
- * Step 4: Fallback 3 - Direct MP4: https://a.pimaxer.in/stream/{videoDetails._id}/video.mp4
- */
-async function resolveStreamPlaybackUrl(batchId, lectureId, videoDetailsId) {
-  // Step 1: Main Endpoint (childId = top-level lectureId)
-  try {
-    const endpointUrl = `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`;
-    const res = await apiGet(endpointUrl);
-    const streamData = res?.data || res;
-    const resolvedUrl =
-      streamData?.videoUrl ||
-      streamData?.url ||
-      streamData?.streamUrl ||
-      streamData?.playbackUrl ||
-      "";
-    if (resolvedUrl && /^https?:\/\//i.test(resolvedUrl)) {
-      return resolvedUrl;
-    }
-  } catch (err) {
-    console.warn("video-url-details call failed, trying CDN fallback:", err);
-  }
-
-  // Step 2: Fallback 1 - Direct Video Details API (/v1/videos/{videoDetails._id})
-  if (videoDetailsId) {
-    try {
-      const vidRes = await apiGet(`/v1/videos/${videoDetailsId}`);
-      const vidData = vidRes?.data || vidRes;
-      const vidUrl = vidData?.videoUrl || vidData?.url || vidData?.streamUrl || "";
-      if (vidUrl && /^https?:\/\//i.test(vidUrl)) {
-        return vidUrl;
-      }
-    } catch {
-      // ignore
-    }
-
-    // Step 3: Fallback 2 - Direct HLS / MP4 on PiMaxer CDN
-    if (window.Hls && Hls.isSupported()) {
-      return `https://a.pimaxer.in/stream/${videoDetailsId}/hls/master.m3u8`;
-    }
-    return `https://a.pimaxer.in/stream/${videoDetailsId}/video.mp4`;
-  }
-
-  return "";
-}
-
-// Video Player logic: Dual Mode (iFrame Player & HTML5 Video)
+// Video Player logic: Directly fetch stream URL from video-url-details and load into iframe
 window.playVideoDirect = async function (
   batchId,
   lectureId,
   encodedTitle,
-  videoDetailsId = "",
+  _videoDetailsId = "",
   encodedDuration = "",
 ) {
   const title = decodeURIComponent(encodedTitle);
@@ -823,177 +766,45 @@ window.playVideoDirect = async function (
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
   el.videoLoadingSpinner.style.display = "grid";
+  if (el.mainIframePlayer) el.mainIframePlayer.style.display = "none";
 
   if (el.playerDurationText) {
-    el.playerDurationText.textContent = duration ? `· Duration: ${duration}` : "";
+    el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
   }
 
-  // Hide players while connecting
-  if (el.mainIframePlayer) el.mainIframePlayer.style.display = "none";
-  if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
-
   try {
-    // Strictly fetch stream URL via dedicated resolver (ignoring default URLs)
-    const streamUrl = await resolveStreamPlaybackUrl(batchId, lectureId, videoDetailsId);
+    const res = await apiGet(
+      `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
+    );
+    const streamUrl = res?.data?.url || res?.data?.videoUrl || res?.videoUrl || res?.url;
 
-    if (!streamUrl) throw new Error("No playback stream URL returned from endpoint.");
-
-    // Strictly use the stream URL returned from the dedicated resolver
-    state.activePlayback = {
-      batchId,
-      lectureId,
-      videoDetailsId,
-      title,
-      duration,
-      streamUrl,
-    };
+    if (!streamUrl) throw new Error("Playback stream URL not returned from endpoint.");
 
     if (el.playerOpenLinkBtn) {
       el.playerOpenLinkBtn.href = streamUrl;
       el.playerOpenLinkBtn.style.display = "inline-flex";
     }
 
-    el.videoLoadingSpinner.style.display = "none";
-
-    // Start with HTML5 Video as default for full Speed & Quality functionality
-    applyPlayerMode(state.playerMode || "html5");
-  } catch (err) {
-    el.videoLoadingSpinner.style.display = "none";
-    if (el.playerDurationText) {
-      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Playback error: ${escapeHtml(err.message)}</span>`;
-    }
-  }
-};
-
-function applyPlayerMode(mode) {
-  state.playerMode = mode;
-  if (!state.activePlayback) return;
-
-  const { streamUrl, title } = state.activePlayback;
-
-  if (mode === "iframe") {
-    // Hide controls that cannot manipulate cross-origin iframe
-    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
-    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "none";
-
-    // Stop HTML5 video
-    if (el.mainVideoPlayer) {
-      el.mainVideoPlayer.pause();
-      el.mainVideoPlayer.style.display = "none";
-    }
-    if (state.hlsInstance) {
-      state.hlsInstance.destroy();
-      state.hlsInstance = null;
-    }
-
-    // Toggle button active classes
-    if (el.iframeModeBtn) el.iframeModeBtn.classList.add("active");
-    if (el.html5ModeBtn) el.html5ModeBtn.classList.remove("active");
-
-    // Load iframe directly with the streamUrl
     if (el.mainIframePlayer) {
       el.mainIframePlayer.title = title;
       el.mainIframePlayer.src = streamUrl;
       el.mainIframePlayer.style.display = "block";
     }
-  } else {
-    // Stop and unmount iframe to prevent background audio
-    if (el.mainIframePlayer) {
-      el.mainIframePlayer.src = "about:blank";
-      el.mainIframePlayer.style.display = "none";
-    }
 
-    // Show speed controls for HTML5
-    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "flex";
-
-    // Toggle button active classes
-    if (el.html5ModeBtn) el.html5ModeBtn.classList.add("active");
-    if (el.iframeModeBtn) el.iframeModeBtn.classList.remove("active");
-
-    // Load HTML5 video
-    if (el.mainVideoPlayer) {
-      el.mainVideoPlayer.style.display = "block";
-      if (streamUrl.includes(".m3u8") && window.Hls && Hls.isSupported()) {
-        if (state.hlsInstance) state.hlsInstance.destroy();
-        const hls = new Hls({
-          capLevelToPlayerSize: false,
-        });
-        hls.loadSource(streamUrl);
-        hls.attachMedia(el.mainVideoPlayer);
-
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          // Populate working Quality Selector from real stream levels
-          if (el.playerQualitySelect) {
-            el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
-            if (hls.levels && hls.levels.length > 0) {
-              hls.levels.forEach((lvl, idx) => {
-                const opt = document.createElement("option");
-                opt.value = idx;
-                opt.textContent = `${lvl.height || lvl.name || idx}p`;
-                el.playerQualitySelect.appendChild(opt);
-              });
-              if (el.playerQualityContainer) {
-                el.playerQualityContainer.style.display = "flex";
-              }
-            }
-          }
-          el.mainVideoPlayer.play().catch(() => {});
-        });
-
-        state.hlsInstance = hls;
-      } else {
-        if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
-        el.mainVideoPlayer.src = streamUrl;
-        el.mainVideoPlayer.play().catch(() => {});
-      }
+    el.videoLoadingSpinner.style.display = "none";
+  } catch (err) {
+    el.videoLoadingSpinner.style.display = "none";
+    if (el.playerDurationText) {
+      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Error: ${escapeHtml(err.message)}</span>`;
     }
   }
-}
-
-// Quality Selector change event listener
-if (el.playerQualitySelect) {
-  el.playerQualitySelect.addEventListener("change", (e) => {
-    const val = parseInt(e.target.value, 10);
-    if (state.hlsInstance) {
-      state.hlsInstance.currentLevel = val;
-    }
-  });
-}
-
-// Speed buttons click event listener
-document.querySelectorAll(".speed-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".speed-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    const speed = parseFloat(btn.dataset.speed || "1");
-    if (el.mainVideoPlayer) {
-      el.mainVideoPlayer.playbackRate = speed;
-    }
-  });
-});
-
-// Mode toggle button handlers
-if (el.iframeModeBtn) {
-  el.iframeModeBtn.addEventListener("click", () => applyPlayerMode("iframe"));
-}
-if (el.html5ModeBtn) {
-  el.html5ModeBtn.addEventListener("click", () => applyPlayerMode("html5"));
-}
+};
 
 el.closeVideoBtn.addEventListener("click", () => {
   el.videoModal.style.display = "none";
-  if (el.mainVideoPlayer) {
-    el.mainVideoPlayer.pause();
-    el.mainVideoPlayer.src = "";
-  }
   if (el.mainIframePlayer) {
     el.mainIframePlayer.src = "about:blank";
   }
-  if (state.hlsInstance) {
-    state.hlsInstance.destroy();
-    state.hlsInstance = null;
-  }
-  state.activePlayback = null;
 });
 
 // PDF Dialog Logic: Safe Centering + Zero-Overlap Header + Direct Client Download

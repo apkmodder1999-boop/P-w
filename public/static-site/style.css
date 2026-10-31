@@ -516,39 +516,8 @@ body {
   gap: 0.5rem;
 }
 
-.player-mode-switch {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.mode-btn {
-  padding: 0.3rem 0.65rem;
-  border-radius: 6px;
-  font-size: 0.7rem;
-  font-weight: 700;
-  background: transparent;
-  color: var(--text-muted);
-  border: none;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.mode-btn:hover {
-  color: var(--text-main);
-}
-
-.mode-btn.active {
-  background: var(--primary);
-  color: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
 .player-duration-text {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   font-weight: 500;
 }
@@ -557,8 +526,8 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.3rem 0.65rem;
-  font-size: 0.7rem;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-main);
   background: var(--surface-2);
@@ -572,63 +541,6 @@ body {
   background: var(--surface-3);
   color: var(--primary);
   border-color: var(--primary);
-}
-
-.player-control-group {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.player-label {
-  font-size: 0.7rem;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.player-select {
-  background: var(--surface-2);
-  color: var(--text-main);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.25rem 0.5rem;
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-  outline: none;
-}
-.player-select:hover {
-  border-color: var(--primary);
-}
-
-.speed-btn-group {
-  display: inline-flex;
-  align-items: center;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 1px;
-}
-
-.speed-btn {
-  padding: 0.2rem 0.45rem;
-  font-size: 0.68rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.speed-btn:hover {
-  color: var(--text-main);
-}
-
-.speed-btn.active {
-  background: var(--primary);
-  color: #fff;
 }
 
 /* PDF Modal (Specific Mobile-Safe Box) */

@@ -265,7 +265,7 @@ function LecturePlayerView({
     streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
   );
 
-  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("html5");
+  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("iframe");
 
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
