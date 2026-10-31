@@ -133,36 +133,15 @@ function LecturePage() {
   } = useQuery({
     queryKey: ["lecture-video-stream", batchId, lectureId, itemData?._id],
     queryFn: async () => {
-      // 1. PRIMARY: Top-level Lecture ID (item._id) is required for /v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
+      // 1. PRIMARY: Strictly fetch stream URL via dedicated stream resolver endpoint
       const topLevelLectureId = itemData?._id || itemData?.id || lectureId;
       if (topLevelLectureId) {
         const vDirect = await fetchVideoById(topLevelLectureId, batchId);
         if (vDirect?.videoUrl) return vDirect;
       }
 
-      // 2. Direct URL from itemData if already available
-      if (
-        itemData?.url &&
-        (itemData.url.includes("/stream/") ||
-          itemData.url.includes("/v1/hls/") ||
-          itemData.url.endsWith(".mp4"))
-      ) {
-        return {
-          _id: topLevelLectureId,
-          videoUrl: itemData.url,
-          name: itemData.topic || itemData.name || itemData.videoDetails?.name,
-          duration: itemData.duration || itemData.videoDetails?.duration,
-          image: itemData.image || itemData.videoDetails?.image,
-        };
-      }
-
-      // 5. Fallback to resolvePlayback
-      const playback = await resolvePlayback(
-        batchId,
-        subjectId,
-        topLevelLectureId,
-        itemData?.videoDetails?.videoUrl || itemData?.videoUrl || itemData?.url,
-      );
+      // 2. Dedicated resolvePlayback endpoint
+      const playback = await resolvePlayback(batchId, subjectId, topLevelLectureId);
       if (playback?.src) {
         return {
           _id: topLevelLectureId,

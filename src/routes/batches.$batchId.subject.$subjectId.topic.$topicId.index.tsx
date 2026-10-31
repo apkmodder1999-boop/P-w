@@ -12,6 +12,7 @@ import {
   AlertCircle,
   RefreshCw,
   Eye,
+  Download,
 } from "lucide-react";
 import {
   fetchTopicContent,
@@ -155,7 +156,13 @@ function TopicPage() {
         <EmptyBox message={`No ${tab.toLowerCase()} published for this chapter yet.`} />
       )}
 
-      <div className="grid gap-3">
+      <div
+        className={
+          tab === "notes" || tab === "DppNotes"
+            ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+            : "grid gap-3"
+        }
+      >
         {items.map((item, i) => {
           if (tab === "Videos" || tab === "DppVideos") {
             return (
@@ -401,6 +408,34 @@ function TestCard({
   );
 }
 
+function formatUploadedDate(dateStr?: string) {
+  if (!dateStr) return "Uploaded document";
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return "Uploaded document";
+    const day = d.getDate();
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    const month = months[d.getMonth()];
+    const year = d.getFullYear();
+    return `Uploaded on ${day} ${month} ${year}`;
+  } catch {
+    return "Uploaded document";
+  }
+}
+
 function DocRow({
   item,
   onPreviewPdf,
@@ -408,137 +443,122 @@ function DocRow({
   item: ContentItem;
   onPreviewPdf?: (pdf: { name: string; url: string; proxyUrl: string }) => void;
 }) {
-  // If this item contains an array of individual homework books / PDFs
-  const homeworks =
-    item.homeworkIds?.filter((h) => (h.attachmentIds && h.attachmentIds.length > 0) || h.topic) ??
-    [];
+  const fallbackTitle = (item.topic || item.name || "Class Notes").trim();
+  const dateText = formatUploadedDate(item.startTime || item.date);
 
-  if (homeworks.length > 0) {
+  // Collect all files from homeworkIds and attachmentIds
+  const allFiles: { name: string; url: string; proxyUrl: string; title: string }[] = [];
+
+  for (const hw of item.homeworkIds ?? []) {
+    const hwTitle = (hw.topic || fallbackTitle).trim();
+    for (const a of hw.attachmentIds ?? []) {
+      const url = attachmentUrl(a);
+      if (url) {
+        allFiles.push({
+          name: a.name || hwTitle,
+          title: hwTitle,
+          url,
+          proxyUrl: attachmentProxyUrl(url),
+        });
+      }
+    }
+    const hwRecord = hw as Record<string, unknown>;
+    const directHwUrl =
+      typeof hwRecord["url"] === "string"
+        ? (hwRecord["url"] as string)
+        : typeof hwRecord["download_url"] === "string"
+          ? (hwRecord["download_url"] as string)
+          : typeof hwRecord["fileUrl"] === "string"
+            ? (hwRecord["fileUrl"] as string)
+            : undefined;
+    if (directHwUrl && /^https?:\/\//i.test(directHwUrl)) {
+      allFiles.push({
+        name: hwTitle,
+        title: hwTitle,
+        url: directHwUrl,
+        proxyUrl: attachmentProxyUrl(directHwUrl),
+      });
+    }
+  }
+
+  for (const a of item.attachmentIds ?? []) {
+    const url = attachmentUrl(a);
+    if (url) {
+      allFiles.push({
+        name: a.name || fallbackTitle,
+        title: fallbackTitle,
+        url,
+        proxyUrl: attachmentProxyUrl(url),
+      });
+    }
+  }
+
+  if (allFiles.length === 0) {
+    const singleUrl = item.url;
+    if (singleUrl && /^https?:\/\//i.test(singleUrl)) {
+      allFiles.push({
+        name: fallbackTitle,
+        title: fallbackTitle,
+        url: singleUrl,
+        proxyUrl: attachmentProxyUrl(singleUrl),
+      });
+    }
+  }
+
+  if (allFiles.length === 0) {
     return (
-      <div className="space-y-3">
-        {homeworks.map((hw, idx) => {
-          const hwTitle = (hw.topic || item.topic || item.name || "Class Notes").trim();
-          const hwFiles: { name: string; url: string; proxyUrl: string }[] = [];
-          for (const a of hw.attachmentIds ?? []) {
-            const url = attachmentUrl(a);
-            if (url) {
-              const cleanName =
-                a.name && !/^[a-f0-9-]{16,}(\.pdf)?$/i.test(a.name) && !/^document\d*/i.test(a.name)
-                  ? a.name
-                  : hwTitle;
-              hwFiles.push({
-                name: cleanName,
-                url,
-                proxyUrl: attachmentProxyUrl(url),
-              });
-            }
-          }
-          const hwRecord = hw as Record<string, unknown>;
-          const directHwUrl =
-            typeof hwRecord["url"] === "string"
-              ? (hwRecord["url"] as string)
-              : typeof hwRecord["download_url"] === "string"
-                ? (hwRecord["download_url"] as string)
-                : typeof hwRecord["fileUrl"] === "string"
-                  ? (hwRecord["fileUrl"] as string)
-                  : undefined;
-          if (directHwUrl && /^https?:\/\//i.test(directHwUrl)) {
-            hwFiles.push({
-              name: hwTitle,
-              url: directHwUrl,
-              proxyUrl: attachmentProxyUrl(directHwUrl),
-            });
-          }
-
-          const title = hwTitle;
-
-          return (
-            <div
-              key={hw._id ?? `${item._id}-hw-${idx}`}
-              className="card-surface p-4 transition hover:border-primary/30"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-sm font-semibold text-foreground leading-snug">{title}</h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {hw.note && <span>{hw.note}</span>}
-                    {item.startTime && (
-                      <span>· {new Date(item.startTime).toLocaleDateString()}</span>
-                    )}
-                  </div>
-                </div>
-                <BookOpen className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
-              </div>
-
-              {hwFiles.length > 0 ? (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {hwFiles.map((f, i) => (
-                    <div key={`${f.url}-${i}`} className="inline-flex items-center gap-1">
-                      {onPreviewPdf && (
-                        <button
-                          type="button"
-                          onClick={() => onPreviewPdf(f)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow transition hover:opacity-90 cursor-pointer"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>{f.name.toLowerCase().endsWith(".pdf") ? "Open PDF" : f.name}</span>
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground/75">
-                  <Clock className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0" />
-                  <span>Notes not uploaded yet by instructor for this session</span>
-                </div>
-              )}
-            </div>
-          );
-        })}
+      <div className="card-surface flex flex-col justify-between p-4 min-h-[145px] border border-border/60">
+        <div>
+          <h3 className="line-clamp-2 text-sm font-bold text-foreground leading-snug">
+            {fallbackTitle}
+          </h3>
+          <p className="mt-1 text-xs text-muted-foreground">{dateText}</p>
+        </div>
+        <div className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground/60 border-t border-border/40 pt-3">
+          <Clock className="h-3.5 w-3.5" />
+          <span>Notes not uploaded yet</span>
+        </div>
       </div>
     );
   }
 
-  const files = itemAttachments(item);
-  const title =
-    item.topic ?? item.name ?? item.homeworkIds?.[0]?.topic ?? item.videoDetails?.name ?? "Notes";
-
   return (
-    <div className="card-surface p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold">{title}</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {item.startTime ? new Date(item.startTime).toLocaleDateString() : item.status}
-          </p>
-        </div>
-        <BookOpen className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
-      </div>
+    <>
+      {allFiles.map((f, idx) => (
+        <div
+          key={`${f.url}-${idx}`}
+          className="card-surface flex flex-col justify-between p-4 min-h-[145px] border border-border/60 rounded-xl transition hover:border-primary/40 hover:-translate-y-0.5"
+        >
+          <div>
+            <h3
+              className="line-clamp-2 text-sm font-bold text-foreground leading-snug"
+              title={f.title}
+            >
+              {f.title}
+            </h3>
+            <p className="mt-1 text-xs text-muted-foreground">{dateText}</p>
+          </div>
 
-      {files.length > 0 ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {files.map((f, i) => (
-            <div key={`${f.url}-${i}`} className="inline-flex items-center gap-1">
-              {onPreviewPdf && (
-                <button
-                  type="button"
-                  onClick={() => onPreviewPdf(f)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow transition hover:opacity-90 cursor-pointer"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  <span>{f.name.toLowerCase().endsWith(".pdf") ? "Open PDF" : f.name}</span>
-                </button>
-              )}
-            </div>
-          ))}
+          <div className="mt-4 flex items-center justify-between border-t border-border/40 pt-3">
+            <button
+              type="button"
+              onClick={() => onPreviewPdf?.(f)}
+              title="View Document"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/80 bg-surface-2 text-muted-foreground transition hover:border-primary hover:text-foreground hover:bg-surface-3 cursor-pointer"
+            >
+              <FileText className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onPreviewPdf?.(f)}
+              title="Download Document"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/80 bg-surface-2 text-muted-foreground transition hover:border-primary hover:text-foreground hover:bg-surface-3 cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground/75">
-          <Clock className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0" />
-          <span>Notes not uploaded yet by instructor for this session</span>
-        </div>
-      )}
-    </div>
+      ))}
+    </>
   );
 }

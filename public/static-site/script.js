@@ -14,6 +14,19 @@ const state = {
   currentTab: "videos",
   activePdf: null,
   hlsInstance: null,
+  // Pagination & Content State
+  contentPagination: {
+    batchId: "",
+    subjectId: "",
+    topicId: "",
+    tab: "videos",
+    page: 1,
+    limit: 20,
+    totalCount: 0,
+    items: [],
+    hasMore: false,
+    loading: false,
+  },
 };
 
 // DOM Elements
@@ -43,11 +56,17 @@ const el = {
   downloadBtnLabel: document.getElementById("downloadBtnLabel"),
 };
 
+// Ensure video player disables downloads
+if (el.mainVideoPlayer) {
+  el.mainVideoPlayer.setAttribute("controlsList", "nodownload");
+  el.mainVideoPlayer.oncontextmenu = () => false;
+}
+
 // Utility: Normalize API request with timeout
 async function apiGet(endpoint) {
   const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 14000);
 
   try {
     const res = await fetch(url, {
@@ -139,6 +158,35 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+// Format date helper: "Uploaded on 16 Oct 2026"
+function formatUploadedDate(dateStr) {
+  if (!dateStr) return "Uploaded document";
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return "Uploaded document";
+    const day = d.getDate();
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    const month = months[d.getMonth()];
+    const year = d.getFullYear();
+    return `Uploaded on ${day} ${month} ${year}`;
+  } catch {
+    return "Uploaded document";
+  }
 }
 
 // Format Name Filter: Checks if a name is an ID / UUID / Generic placeholder
@@ -398,7 +446,7 @@ async function renderTopicsView(batchId, subjectId) {
   }
 }
 
-// View: Topic Contents (Lectures, Notes, DPPs)
+// View: Topic Contents (Lectures, Notes, DPPs) with Pagination
 async function renderContentsView(batchId, subjectId, topicId, tab = state.currentTab) {
   state.currentTab = tab;
   el.filterSection.style.display = "none";
@@ -406,6 +454,20 @@ async function renderContentsView(batchId, subjectId, topicId, tab = state.curre
     view: "contents",
     params: { batchId, subjectId, topicId },
   });
+
+  // Initialize pagination state
+  state.contentPagination = {
+    batchId,
+    subjectId,
+    topicId,
+    tab,
+    page: 1,
+    limit: 20,
+    totalCount: 0,
+    items: [],
+    hasMore: false,
+    loading: false,
+  };
 
   const tabsConfig = [
     { key: "videos", label: "Lectures" },
@@ -434,67 +496,112 @@ async function renderContentsView(batchId, subjectId, topicId, tab = state.curre
   `;
 
   el.contentView.innerHTML = tabsHtml;
+  await fetchAndDisplayContentPage(1, false);
+}
+
+// Fetch a single page of contents and update pagination
+async function fetchAndDisplayContentPage(page, append = false) {
+  const p = state.contentPagination;
+  p.page = page;
+  p.loading = true;
 
   try {
-    let items = [];
+    let newItems = [];
+    let paginateData = null;
+
     try {
       const res = await apiGet(
-        `/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=${topicId}&contentType=${tab}`,
+        `/v1/${p.batchId}/subject/${p.subjectId}/contents?page=${page}&tag=${p.topicId}&contentType=${p.tab}`,
       );
-      if (Array.isArray(res?.data) && res.data.length > 0) {
-        items = res.data;
+      if (Array.isArray(res?.data)) {
+        newItems = res.data;
+      }
+      paginateData = res?.paginate || null;
+      if (typeof res?.total === "number" && !paginateData) {
+        paginateData = { totalCount: res.total, limit: 20 };
       }
     } catch {
       // ignore
     }
 
-    // Fallback: tag=all
-    if (items.length === 0) {
+    // Fallback: tag=all if page 1 returned empty
+    if (page === 1 && newItems.length === 0) {
       try {
         const allRes = await apiGet(
-          `/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=all&contentType=${tab}`,
+          `/v1/${p.batchId}/subject/${p.subjectId}/contents?page=1&tag=all&contentType=${p.tab}`,
         );
         if (Array.isArray(allRes?.data)) {
-          items = allRes.data.filter((i) => i.tags?.some((t) => t._id === topicId));
-          if (items.length === 0) items = allRes.data;
+          newItems = allRes.data.filter((i) => i.tags?.some((t) => t._id === p.topicId));
+          if (newItems.length === 0) newItems = allRes.data;
         }
+        paginateData = allRes?.paginate || null;
       } catch {
         // ignore
       }
     }
 
-    renderTabItems(items, batchId, tab);
+    if (append) {
+      p.items = p.items.concat(newItems);
+    } else {
+      p.items = newItems;
+    }
+
+    const limit = paginateData?.limit || 20;
+    const totalCount =
+      paginateData?.totalCount ?? (newItems.length >= limit ? p.items.length + 1 : p.items.length);
+
+    p.limit = limit;
+    p.totalCount = totalCount;
+    p.hasMore = p.items.length < totalCount && newItems.length > 0;
+    p.loading = false;
+
+    renderTabItems(p.items, p.batchId, p.tab, p.hasMore);
   } catch (err) {
+    p.loading = false;
     document.getElementById("tabContentArea").innerHTML = `
       <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
-        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load ${tab}</h3>
+        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load ${p.tab}</h3>
         <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-        <button class="btn btn-primary" onclick="renderContentsView('${batchId}', '${subjectId}', '${topicId}', '${tab}')">Retry</button>
+        <button class="btn btn-primary" onclick="fetchAndDisplayContentPage(1, false)">Retry</button>
       </div>
     `;
   }
 }
 
+// Global Load More action
+window.loadMoreContents = async function () {
+  const p = state.contentPagination;
+  if (p.loading || !p.hasMore) return;
+
+  const btn = document.getElementById("loadMoreBtn");
+  if (btn) {
+    btn.textContent = "Loading...";
+    btn.disabled = true;
+  }
+
+  await fetchAndDisplayContentPage(p.page + 1, true);
+};
+
 window.switchContentTab = function (batchId, subjectId, topicId, tab) {
   renderContentsView(batchId, subjectId, topicId, tab);
 };
 
-function renderTabItems(items, batchId, tab) {
+function renderTabItems(items, batchId, tab, hasMore = false) {
   const container = document.getElementById("tabContentArea");
   if (!items || items.length === 0) {
     container.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No ${tab} available in this chapter.</div>`;
     return;
   }
 
-  // Videos
+  // Videos (Lectures & DPP Videos)
   if (tab === "videos" || tab === "DppVideos") {
-    container.innerHTML = items
+    const listHtml = items
       .map((item) => {
         const title = item.topic || item.name || item.videoDetails?.name || "Lecture Video";
         const thumb = item.videoDetails?.image || item.image || "";
         const duration = item.videoDetails?.duration || item.duration || "";
         const lectureId = item._id || item.id;
-        const directUrl = item.videoDetails?.videoUrl || item.videoUrl || item.url || "";
+        const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id || "";
 
         return `
           <div class="item-row">
@@ -506,22 +613,32 @@ function renderTabItems(items, batchId, tab) {
                 <div class="item-title">${escapeHtml(title)}</div>
                 <div class="item-meta">
                   ${duration ? `<span>${escapeHtml(duration)}</span>` : ""}
-                  ${item.startTime ? `<span>· ${new Date(item.startTime).toLocaleDateString()}</span>` : ""}
+                  ${item.startTime ? `<span>· ${formatUploadedDate(item.startTime)}</span>` : ""}
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${encodeURIComponent(directUrl)}')">
+            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}')">
               ▶ Play
             </button>
           </div>
         `;
       })
       .join("");
+
+    const loadMoreHtml = hasMore
+      ? `
+        <div class="load-more-wrapper">
+          <button id="loadMoreBtn" class="btn-load-more" onclick="loadMoreContents()">Load More</button>
+        </div>
+      `
+      : "";
+
+    container.innerHTML = listHtml + loadMoreHtml;
     return;
   }
 
-  // Notes & DPP Notes
-  container.innerHTML = items
+  // Notes & DPP Notes: Exact UX matching reference image (image_c5cf8030.png)
+  const cardsHtml = items
     .map((item) => {
       const fallbackTitle = item.topic || item.name || "Class Notes";
       const attachments = [];
@@ -558,35 +675,134 @@ function renderTabItems(items, batchId, tab) {
       }
 
       const displayTitle = attachments[0]?.title || fallbackTitle;
+      const pdfUrl = attachments[0]?.url || "";
+      const dateText = formatUploadedDate(item.startTime || item.date);
 
       return `
-        <div class="item-row">
-          <div class="item-left">
-            <div style="width:40px;height:40px;border-radius:8px;background:rgba(245,158,11,0.12);color:var(--accent-gold);display:grid;place-items:center;">📄</div>
-            <div class="item-details">
-              <div class="item-title">${escapeHtml(displayTitle)}</div>
-              <div class="item-meta">
-                ${item.startTime ? `<span>${new Date(item.startTime).toLocaleDateString()}</span>` : "<span>PDF Document</span>"}
-              </div>
-            </div>
+        <div class="note-card">
+          <div class="note-card-top">
+            <h3 class="note-card-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</h3>
+            <span class="note-card-date">${escapeHtml(dateText)}</span>
           </div>
-          ${
-            attachments.length > 0
-              ? `<button class="btn btn-primary" onclick="openPdfDialog('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(attachments[0].url)}')">
-                  Open PDF
-                </button>`
-              : '<span style="font-size:0.75rem;color:var(--text-muted);">No File</span>'
-          }
+          <div class="note-card-actions">
+            ${
+              pdfUrl
+                ? `
+                  <button class="note-action-btn" title="View Document" onclick="openPdfDialog('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                  </button>
+                  <button class="note-action-btn" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  </button>
+                `
+                : '<span style="font-size:0.75rem;color:var(--text-muted);">No File</span>'
+            }
+          </div>
         </div>
       `;
     })
     .join("");
+
+  const loadMoreHtml = hasMore
+    ? `
+      <div class="load-more-wrapper">
+        <button id="loadMoreBtn" class="btn-load-more" onclick="loadMoreContents()">Load More</button>
+      </div>
+    `
+    : "";
+
+  container.innerHTML = `
+    <div class="notes-grid">
+      ${cardsHtml}
+    </div>
+    ${loadMoreHtml}
+  `;
+}
+
+// Direct Download from Card icon
+window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
+  const title = decodeURIComponent(encodedTitle);
+  const url = decodeURIComponent(encodedUrl);
+  const filename = cleanPdfFilename(title);
+
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) throw new Error("Fetch failed");
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+  } catch {
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+};
+
+/**
+ * Dedicated Stream Resolver (100% matched to PW / PiMaxer specs):
+ * Step 1: GET https://a.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
+ *         (childId = item._id, Top-Level lecture ID)
+ *         Video URL extracted from: data.videoUrl or data.url
+ * Step 2: Fallback 1 - GET https://a.pimaxer.in/v1/videos/{videoDetails._id}
+ * Step 3: Fallback 2 - Master HLS: https://a.pimaxer.in/stream/{videoDetails._id}/hls/master.m3u8
+ * Step 4: Fallback 3 - Direct MP4: https://a.pimaxer.in/stream/{videoDetails._id}/video.mp4
+ */
+async function resolveStreamPlaybackUrl(batchId, lectureId, videoDetailsId) {
+  // Step 1: Main Endpoint (childId = top-level lectureId)
+  try {
+    const endpointUrl = `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`;
+    const res = await apiGet(endpointUrl);
+    const streamData = res?.data || res;
+    const resolvedUrl =
+      streamData?.videoUrl ||
+      streamData?.url ||
+      streamData?.streamUrl ||
+      streamData?.playbackUrl ||
+      "";
+    if (resolvedUrl && /^https?:\/\//i.test(resolvedUrl)) {
+      return resolvedUrl;
+    }
+  } catch (err) {
+    console.warn("video-url-details call failed, trying CDN fallback:", err);
+  }
+
+  // Step 2: Fallback 1 - Direct Video Details API (/v1/videos/{videoDetails._id})
+  if (videoDetailsId) {
+    try {
+      const vidRes = await apiGet(`/v1/videos/${videoDetailsId}`);
+      const vidData = vidRes?.data || vidRes;
+      const vidUrl = vidData?.videoUrl || vidData?.url || vidData?.streamUrl || "";
+      if (vidUrl && /^https?:\/\//i.test(vidUrl)) {
+        return vidUrl;
+      }
+    } catch {
+      // ignore
+    }
+
+    // Step 3: Fallback 2 - Direct HLS / MP4 on PiMaxer CDN
+    if (window.Hls && Hls.isSupported()) {
+      return `https://a.pimaxer.in/stream/${videoDetailsId}/hls/master.m3u8`;
+    }
+    return `https://a.pimaxer.in/stream/${videoDetailsId}/video.mp4`;
+  }
+
+  return "";
 }
 
 // Video Player logic
-window.playVideoDirect = async function (batchId, lectureId, encodedTitle, encodedDirectUrl) {
+window.playVideoDirect = async function (batchId, lectureId, encodedTitle, videoDetailsId = "") {
   const title = decodeURIComponent(encodedTitle);
-  const directUrl = encodedDirectUrl ? decodeURIComponent(encodedDirectUrl) : "";
 
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
@@ -594,18 +810,10 @@ window.playVideoDirect = async function (batchId, lectureId, encodedTitle, encod
   el.videoInfoBar.textContent = "Connecting playback stream...";
 
   try {
-    let streamUrl = directUrl;
+    // Strictly fetch stream URL via dedicated resolver (ignoring default URLs)
+    const streamUrl = await resolveStreamPlaybackUrl(batchId, lectureId, videoDetailsId);
 
-    // If direct stream URL not in item, fetch from /v1/video-url-details
-    if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) {
-      const res = await apiGet(
-        `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
-      );
-      const streamData = res?.data || res;
-      streamUrl = streamData.url || streamData.videoUrl || streamData.streamUrl || "";
-    }
-
-    if (!streamUrl) throw new Error("No playback stream URL returned.");
+    if (!streamUrl) throw new Error("No playback stream URL returned from endpoint.");
 
     el.videoLoadingSpinner.style.display = "none";
     el.videoInfoBar.textContent = "Stream connected";
