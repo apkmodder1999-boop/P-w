@@ -111,6 +111,14 @@
           <button id="closeVideoBtn" class="modal-close-btn" aria-label="Close Player">✕</button>
         </div>
         <div class="video-player-container">
+          <video
+            id="mainVideoPlayer"
+            playsinline
+            controls
+            controlsList="nodownload"
+            oncontextmenu="return false;"
+            style="display: none"
+          ></video>
           <iframe
             id="mainIframePlayer"
             class="h-full w-full border-0"
@@ -126,6 +134,7 @@
             "
             allowfullscreen=""
             referrerpolicy="no-referrer-when-downgrade"
+            style="display: none"
           ></iframe>
           <div id="videoLoadingSpinner" class="video-spinner" style="display: none">
             <div class="spinner"></div>
@@ -134,9 +143,29 @@
         </div>
         <div class="player-toolbar">
           <div class="player-toolbar-left">
+            <div class="player-mode-switch">
+              <button type="button" id="html5ModeBtn" class="mode-btn active">HTML5 Video</button>
+              <button type="button" id="iframeModeBtn" class="mode-btn">iFrame Player</button>
+            </div>
             <span id="playerDurationText" class="player-duration-text"></span>
           </div>
           <div class="player-toolbar-right">
+            <div id="playerQualityContainer" class="player-control-group">
+              <label for="playerQualitySelect" class="player-label">Quality:</label>
+              <select id="playerQualitySelect" class="player-select">
+                <option value="-1">Auto</option>
+              </select>
+            </div>
+            <div id="playerSpeedContainer" class="player-control-group">
+              <span class="player-label">Speed:</span>
+              <div class="speed-btn-group">
+                <button type="button" class="speed-btn" data-speed="0.75">0.75x</button>
+                <button type="button" class="speed-btn active" data-speed="1">1x</button>
+                <button type="button" class="speed-btn" data-speed="1.25">1.25x</button>
+                <button type="button" class="speed-btn" data-speed="1.5">1.5x</button>
+                <button type="button" class="speed-btn" data-speed="2">2x</button>
+              </div>
+            </div>
             <a
               id="playerOpenLinkBtn"
               href="#"

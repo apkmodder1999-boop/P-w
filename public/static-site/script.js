@@ -44,7 +44,13 @@ const el = {
   videoModal: document.getElementById("videoModal"),
   videoModalTitle: document.getElementById("videoModalTitle"),
   closeVideoBtn: document.getElementById("closeVideoBtn"),
+  mainVideoPlayer: document.getElementById("mainVideoPlayer"),
   mainIframePlayer: document.getElementById("mainIframePlayer"),
+  html5ModeBtn: document.getElementById("html5ModeBtn"),
+  iframeModeBtn: document.getElementById("iframeModeBtn"),
+  playerQualityContainer: document.getElementById("playerQualityContainer"),
+  playerQualitySelect: document.getElementById("playerQualitySelect"),
+  playerSpeedContainer: document.getElementById("playerSpeedContainer"),
   videoLoadingSpinner: document.getElementById("videoLoadingSpinner"),
   playerDurationText: document.getElementById("playerDurationText"),
   playerOpenLinkBtn: document.getElementById("playerOpenLinkBtn"),
@@ -752,7 +758,111 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-// Video Player logic: Directly fetch stream URL from video-url-details and load into iframe
+// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using official video-url-details endpoint
+function applyPlayerMode(mode) {
+  state.playerMode = mode;
+
+  if (el.html5ModeBtn) el.html5ModeBtn.classList.toggle("active", mode === "html5");
+  if (el.iframeModeBtn) el.iframeModeBtn.classList.toggle("active", mode === "iframe");
+
+  const streamUrl = state.activePlayback?.streamUrl;
+  const title = state.activePlayback?.title || "Lecture";
+
+  if (mode === "html5") {
+    // Hide & stop iframe
+    if (el.mainIframePlayer) {
+      el.mainIframePlayer.style.display = "none";
+      el.mainIframePlayer.src = "about:blank";
+    }
+
+    // Show HTML5 controls & video
+    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
+    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
+    if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
+
+    if (!streamUrl) return;
+
+    // Reset previous HLS instance
+    if (state.hlsInstance) {
+      state.hlsInstance.destroy();
+      state.hlsInstance = null;
+    }
+
+    if (streamUrl.includes(".m3u8") && window.Hls && Hls.isSupported()) {
+      const hls = new Hls({
+        capLevelToPlayerSize: false,
+        autoStartLoad: true,
+      });
+      state.hlsInstance = hls;
+      hls.loadSource(streamUrl);
+      hls.attachMedia(el.mainVideoPlayer);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        if (el.playerQualitySelect) {
+          el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
+          if (data.levels && data.levels.length > 0) {
+            data.levels.forEach((lvl, idx) => {
+              const label = lvl.height ? `${lvl.height}p` : `${Math.round(lvl.bitrate / 1000)}k`;
+              const opt = document.createElement("option");
+              opt.value = idx;
+              opt.textContent = label;
+              el.playerQualitySelect.appendChild(opt);
+            });
+          }
+        }
+        if (el.mainVideoPlayer) {
+          el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+          el.mainVideoPlayer.play().catch(() => {});
+        }
+      });
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              hls.recoverMediaError();
+              break;
+            default:
+              hls.destroy();
+              break;
+          }
+        }
+      });
+    } else if (el.mainVideoPlayer) {
+      // Direct MP4 or Safari native HLS
+      el.mainVideoPlayer.src = streamUrl;
+      el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+      el.mainVideoPlayer.play().catch(() => {});
+    }
+  } else {
+    // iFrame mode
+    if (state.hlsInstance) {
+      state.hlsInstance.destroy();
+      state.hlsInstance = null;
+    }
+    if (el.mainVideoPlayer) {
+      el.mainVideoPlayer.pause();
+      el.mainVideoPlayer.removeAttribute("src");
+      el.mainVideoPlayer.load();
+      el.mainVideoPlayer.style.display = "none";
+    }
+
+    // Hide HTML5-only speed & quality controls
+    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
+    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "none";
+
+    // Load stream into iframe
+    if (el.mainIframePlayer) {
+      el.mainIframePlayer.title = title;
+      el.mainIframePlayer.src = streamUrl || "about:blank";
+      el.mainIframePlayer.style.display = "block";
+    }
+  }
+}
+
 window.playVideoDirect = async function (
   batchId,
   lectureId,
@@ -766,7 +876,9 @@ window.playVideoDirect = async function (
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
   el.videoLoadingSpinner.style.display = "grid";
+
   if (el.mainIframePlayer) el.mainIframePlayer.style.display = "none";
+  if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
 
   if (el.playerDurationText) {
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
@@ -780,18 +892,23 @@ window.playVideoDirect = async function (
 
     if (!streamUrl) throw new Error("Playback stream URL not returned from endpoint.");
 
+    state.activePlayback = {
+      batchId,
+      lectureId,
+      title,
+      duration,
+      streamUrl,
+    };
+
     if (el.playerOpenLinkBtn) {
       el.playerOpenLinkBtn.href = streamUrl;
       el.playerOpenLinkBtn.style.display = "inline-flex";
     }
 
-    if (el.mainIframePlayer) {
-      el.mainIframePlayer.title = title;
-      el.mainIframePlayer.src = streamUrl;
-      el.mainIframePlayer.style.display = "block";
-    }
-
     el.videoLoadingSpinner.style.display = "none";
+
+    // Apply active player mode (defaults to html5 for working speed & quality)
+    applyPlayerMode(state.playerMode || "html5");
   } catch (err) {
     el.videoLoadingSpinner.style.display = "none";
     if (el.playerDurationText) {
@@ -800,10 +917,59 @@ window.playVideoDirect = async function (
   }
 };
 
+// Mode switch click events
+if (el.html5ModeBtn) {
+  el.html5ModeBtn.addEventListener("click", () => applyPlayerMode("html5"));
+}
+if (el.iframeModeBtn) {
+  el.iframeModeBtn.addEventListener("click", () => applyPlayerMode("iframe"));
+}
+
+// Quality change event
+if (el.playerQualitySelect) {
+  el.playerQualitySelect.addEventListener("change", (e) => {
+    const levelIdx = parseInt(e.target.value, 10);
+    if (state.hlsInstance) {
+      state.hlsInstance.currentLevel = levelIdx;
+    }
+  });
+}
+
+// Speed buttons event
+document.querySelectorAll(".speed-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const speed = parseFloat(btn.dataset.speed || "1");
+    state.currentSpeed = speed;
+    if (el.mainVideoPlayer) {
+      el.mainVideoPlayer.playbackRate = speed;
+    }
+    document.querySelectorAll(".speed-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+  });
+});
+
 el.closeVideoBtn.addEventListener("click", () => {
   el.videoModal.style.display = "none";
+  if (state.hlsInstance) {
+    state.hlsInstance.destroy();
+    state.hlsInstance = null;
+  }
+  if (el.mainVideoPlayer) {
+    el.mainVideoPlayer.pause();
+    el.mainVideoPlayer.removeAttribute("src");
+    el.mainVideoPlayer.load();
+    el.mainVideoPlayer.style.display = "none";
+  }
   if (el.mainIframePlayer) {
     el.mainIframePlayer.src = "about:blank";
+    el.mainIframePlayer.style.display = "none";
+  }
+  state.activePlayback = null;
+});
+
+el.videoModal.addEventListener("click", (e) => {
+  if (e.target === el.videoModal) {
+    el.closeVideoBtn.click();
   }
 });
 
