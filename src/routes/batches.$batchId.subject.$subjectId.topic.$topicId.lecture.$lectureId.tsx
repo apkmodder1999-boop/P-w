@@ -266,10 +266,6 @@ function LecturePlayerView({
   );
 
   const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("iframe");
-  const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id;
-  const hlsIframeUrl = videoDetailsId
-    ? `https://a.pimaxer.in/v1/hls/${videoDetailsId}/index.m3u8`
-    : streamUrl;
 
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -569,7 +565,7 @@ function LecturePlayerView({
           <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl group/player">
             {playerMode === "iframe" ? (
               <iframe
-                src={hlsIframeUrl || streamUrl}
+                src={streamUrl}
                 title={title}
                 className="h-full w-full border-0"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"

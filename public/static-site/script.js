@@ -835,11 +835,7 @@ window.playVideoDirect = async function (
 
     if (!streamUrl) throw new Error("No playback stream URL returned from endpoint.");
 
-    // Direct HLS iFrame format matching: https://a.pimaxer.in/v1/hls/{id}/index.m3u8
-    const iframeUrl = videoDetailsId
-      ? `https://a.pimaxer.in/v1/hls/${videoDetailsId}/index.m3u8`
-      : streamUrl;
-
+    // Strictly use the stream URL returned from the dedicated resolver
     state.activePlayback = {
       batchId,
       lectureId,
@@ -847,7 +843,6 @@ window.playVideoDirect = async function (
       title,
       duration,
       streamUrl,
-      iframeUrl,
     };
 
     if (el.playerOpenLinkBtn) {
@@ -871,7 +866,7 @@ function applyPlayerMode(mode) {
   state.playerMode = mode;
   if (!state.activePlayback) return;
 
-  const { streamUrl, iframeUrl, title } = state.activePlayback;
+  const { streamUrl, title } = state.activePlayback;
 
   if (mode === "iframe") {
     // Stop HTML5 video
@@ -888,10 +883,10 @@ function applyPlayerMode(mode) {
     if (el.iframeModeBtn) el.iframeModeBtn.classList.add("active");
     if (el.html5ModeBtn) el.html5ModeBtn.classList.remove("active");
 
-    // Load iframe
+    // Load iframe directly with the streamUrl
     if (el.mainIframePlayer) {
       el.mainIframePlayer.title = title;
-      el.mainIframePlayer.src = iframeUrl;
+      el.mainIframePlayer.src = streamUrl;
       el.mainIframePlayer.style.display = "block";
     }
   } else {
