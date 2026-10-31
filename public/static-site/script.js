@@ -14,7 +14,7 @@ const state = {
   currentTab: "videos",
   activePdf: null,
   hlsInstance: null,
-  playerMode: "iframe",
+  playerMode: "html5",
   activePlayback: null,
   // Pagination & Content State
   contentPagination: {
@@ -51,6 +51,9 @@ const el = {
   html5ModeBtn: document.getElementById("html5ModeBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
   playerOpenLinkBtn: document.getElementById("playerOpenLinkBtn"),
+  playerQualityContainer: document.getElementById("playerQualityContainer"),
+  playerQualitySelect: document.getElementById("playerQualitySelect"),
+  playerSpeedContainer: document.getElementById("playerSpeedContainer"),
   // PDF Modal
   pdfModal: document.getElementById("pdfModal"),
   pdfModalTopTitle: document.getElementById("pdfModalTopTitle"),
@@ -852,8 +855,8 @@ window.playVideoDirect = async function (
 
     el.videoLoadingSpinner.style.display = "none";
 
-    // Start with currently selected mode (defaults to iframe)
-    applyPlayerMode(state.playerMode || "iframe");
+    // Start with HTML5 Video as default for full Speed & Quality functionality
+    applyPlayerMode(state.playerMode || "html5");
   } catch (err) {
     el.videoLoadingSpinner.style.display = "none";
     if (el.playerDurationText) {
@@ -869,6 +872,10 @@ function applyPlayerMode(mode) {
   const { streamUrl, title } = state.activePlayback;
 
   if (mode === "iframe") {
+    // Hide controls that cannot manipulate cross-origin iframe
+    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
+    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "none";
+
     // Stop HTML5 video
     if (el.mainVideoPlayer) {
       el.mainVideoPlayer.pause();
@@ -896,6 +903,9 @@ function applyPlayerMode(mode) {
       el.mainIframePlayer.style.display = "none";
     }
 
+    // Show speed controls for HTML5
+    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "flex";
+
     // Toggle button active classes
     if (el.html5ModeBtn) el.html5ModeBtn.classList.add("active");
     if (el.iframeModeBtn) el.iframeModeBtn.classList.remove("active");
@@ -905,18 +915,62 @@ function applyPlayerMode(mode) {
       el.mainVideoPlayer.style.display = "block";
       if (streamUrl.includes(".m3u8") && window.Hls && Hls.isSupported()) {
         if (state.hlsInstance) state.hlsInstance.destroy();
-        const hls = new Hls();
+        const hls = new Hls({
+          capLevelToPlayerSize: false,
+        });
         hls.loadSource(streamUrl);
         hls.attachMedia(el.mainVideoPlayer);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => el.mainVideoPlayer.play().catch(() => {}));
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          // Populate working Quality Selector from real stream levels
+          if (el.playerQualitySelect) {
+            el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
+            if (hls.levels && hls.levels.length > 0) {
+              hls.levels.forEach((lvl, idx) => {
+                const opt = document.createElement("option");
+                opt.value = idx;
+                opt.textContent = `${lvl.height || lvl.name || idx}p`;
+                el.playerQualitySelect.appendChild(opt);
+              });
+              if (el.playerQualityContainer) {
+                el.playerQualityContainer.style.display = "flex";
+              }
+            }
+          }
+          el.mainVideoPlayer.play().catch(() => {});
+        });
+
         state.hlsInstance = hls;
       } else {
+        if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
         el.mainVideoPlayer.src = streamUrl;
         el.mainVideoPlayer.play().catch(() => {});
       }
     }
   }
 }
+
+// Quality Selector change event listener
+if (el.playerQualitySelect) {
+  el.playerQualitySelect.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (state.hlsInstance) {
+      state.hlsInstance.currentLevel = val;
+    }
+  });
+}
+
+// Speed buttons click event listener
+document.querySelectorAll(".speed-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".speed-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    const speed = parseFloat(btn.dataset.speed || "1");
+    if (el.mainVideoPlayer) {
+      el.mainVideoPlayer.playbackRate = speed;
+    }
+  });
+});
 
 // Mode toggle button handlers
 if (el.iframeModeBtn) {
