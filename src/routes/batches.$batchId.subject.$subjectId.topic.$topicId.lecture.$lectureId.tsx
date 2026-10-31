@@ -18,6 +18,7 @@ import {
   Sparkles,
   Flame,
   X,
+  ExternalLink,
 } from "lucide-react";
 import {
   API_BASE,
@@ -263,6 +264,12 @@ function LecturePlayerView({
   const isDirectMp4 = Boolean(
     streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
   );
+
+  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("iframe");
+  const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id;
+  const hlsIframeUrl = videoDetailsId
+    ? `https://a.pimaxer.in/v1/hls/${videoDetailsId}/index.m3u8`
+    : streamUrl;
 
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -560,88 +567,130 @@ function LecturePlayerView({
       ) : streamUrl ? (
         <div className="card-surface overflow-hidden p-2 sm:p-4 bg-surface border-primary/20">
           <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl group/player">
-            <video
-              ref={videoRef}
-              controls
-              controlsList="nodownload"
-              onContextMenu={(e) => e.preventDefault()}
-              playsInline
-              poster={thumb}
-              className="h-full w-full object-contain cursor-pointer"
-              onClick={handleTogglePlay}
-              onError={handleStreamError}
-              onPlay={(e) => {
-                setIsPlaying(true);
-                e.currentTarget.playbackRate = playbackSpeed;
-              }}
-              onPause={() => setIsPlaying(false)}
-              onEnded={() => {
-                setIsPlaying(false);
-                // Trigger auto sleep if end-of-lecture mode was selected
-                if (sleepTimerMinutes === "end_of_lecture") {
-                  setIsSleepModeTriggered(true);
-                  setSleepTimerMinutes(null);
-                }
-                // Award PW XP completion bonus
-                recordLectureComplete(lectureId, title);
-              }}
-              onTimeUpdate={(e) => {
-                const v = e.currentTarget;
-                if (v.duration && v.currentTime / v.duration > 0.88) {
-                  recordLectureComplete(lectureId, title);
-                }
-              }}
-            />
-
-            {/* Prominent centered Play overlay button when paused & not in sleep mode */}
-            {!isPlaying && !isSleepModeTriggered && (
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
-                title="Play video"
-                aria-label="Play video"
-              >
-                <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
-              </button>
-            )}
-
-            {/* Auto Sleep Mode Dimmed Screen Overlay */}
-            {isSleepModeTriggered && (
-              <div
-                onClick={wakeUpAndResume}
-                className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/95 p-6 text-center backdrop-blur-md animate-in fade-in duration-300 cursor-pointer"
-              >
-                <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 ring-2 ring-indigo-500/30">
-                  <Moon className="h-8 w-8 fill-current animate-pulse" />
-                </div>
-                <h3 className="text-base sm:text-lg font-bold text-white">Auto Sleep Activated</h3>
-                <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-400">
-                  Video paused automatically so you can rest. Tap anywhere to wake up and resume
-                  studying.
-                </p>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    wakeUpAndResume();
+            {playerMode === "iframe" ? (
+              <iframe
+                src={hlsIframeUrl || streamUrl}
+                title={title}
+                className="h-full w-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowFullScreen
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  controls
+                  controlsList="nodownload"
+                  onContextMenu={(e) => e.preventDefault()}
+                  playsInline
+                  poster={thumb}
+                  className="h-full w-full object-contain cursor-pointer"
+                  onClick={handleTogglePlay}
+                  onError={handleStreamError}
+                  onPlay={(e) => {
+                    setIsPlaying(true);
+                    e.currentTarget.playbackRate = playbackSpeed;
                   }}
-                  className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-xl transition hover:scale-105 active:scale-95 cursor-pointer"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  <span>Wake Up & Resume</span>
-                </button>
-              </div>
+                  onPause={() => setIsPlaying(false)}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    // Trigger auto sleep if end-of-lecture mode was selected
+                    if (sleepTimerMinutes === "end_of_lecture") {
+                      setIsSleepModeTriggered(true);
+                      setSleepTimerMinutes(null);
+                    }
+                    // Award PW XP completion bonus
+                    recordLectureComplete(lectureId, title);
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    if (v.duration && v.currentTime / v.duration > 0.88) {
+                      recordLectureComplete(lectureId, title);
+                    }
+                  }}
+                />
+
+                {/* Prominent centered Play overlay button when paused & not in sleep mode */}
+                {!isPlaying && !isSleepModeTriggered && (
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
+                    title="Play video"
+                    aria-label="Play video"
+                  >
+                    <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
+                  </button>
+                )}
+
+                {/* Auto Sleep Mode Dimmed Screen Overlay */}
+                {isSleepModeTriggered && (
+                  <div
+                    onClick={wakeUpAndResume}
+                    className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/95 p-6 text-center backdrop-blur-md animate-in fade-in duration-300 cursor-pointer"
+                  >
+                    <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 ring-2 ring-indigo-500/30">
+                      <Moon className="h-8 w-8 fill-current animate-pulse" />
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-white">
+                      Auto Sleep Activated
+                    </h3>
+                    <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-400">
+                      Video paused automatically so you can rest. Tap anywhere to wake up and resume
+                      studying.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        wakeUpAndResume();
+                      }}
+                      className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-xl transition hover:scale-105 active:scale-95 cursor-pointer"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>Wake Up & Resume</span>
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
           {/* Quick Controls, Speed, Auto Sleep & Quality Toolbar */}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
-                <Zap className="h-3 w-3 fill-current" />
-                {isDirectMp4 ? "Direct HD Stream" : "High-Definition Stream"}
-              </span>
+              {/* Player Mode Switch */}
+              <div className="flex items-center gap-1 p-0.5 bg-muted rounded-lg border border-border">
+                <button
+                  type="button"
+                  onClick={() => setPlayerMode("iframe")}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    playerMode === "iframe"
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  iFrame Player
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayerMode("html5")}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    playerMode === "html5"
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  HTML5 Video
+                </button>
+              </div>
+
+              {duration && (
+                <span className="text-muted-foreground font-medium text-[11px]">
+                  · Duration: {duration}
+                </span>
+              )}
 
               {/* PW XP Earning Indicator */}
               <span
@@ -651,11 +700,22 @@ function LecturePlayerView({
                 <Zap className="h-3 w-3 fill-current text-amber-400 animate-pulse" />
                 <span>+1 XP / min</span>
               </span>
-
-              {duration && <span className="text-muted-foreground">· Duration: {duration}</span>}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Open Stream Link */}
+              {streamUrl && (
+                <a
+                  href={streamUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted hover:text-primary transition"
+                  title="Open stream URL directly in new tab"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>Open Link</span>
+                </a>
+              )}
               {/* Skip backward 10s */}
               <button
                 type="button"
