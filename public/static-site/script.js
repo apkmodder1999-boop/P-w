@@ -75,7 +75,10 @@ function parseHash() {
     return { view: "subjects", params: { batchId: parts[1] } };
   }
   if (parts[0] === "batch" && parts[1] && parts[2] === "subject" && parts[3] && !parts[4]) {
-    return { view: "topics", params: { batchId: parts[1], subjectId: parts[3] } };
+    return {
+      view: "topics",
+      params: { batchId: parts[1], subjectId: parts[3] },
+    };
   }
   if (
     parts[0] === "batch" &&
@@ -143,13 +146,15 @@ function isIdOrGeneric(name) {
   if (!name) return true;
   const s = String(name).trim().toLowerCase();
   // UUID pattern (8-4-4-4-12)
-  if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(\.pdf)?$/i.test(s))
+  if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(\.pdf)?$/i.test(s)) {
     return true;
+  }
   // Hex hashes / IDs
   if (/^[a-f0-9]{16,}(\.pdf)?$/i.test(s)) return true;
   // Generic words
-  if (/^(document|attachment|file|homework|notes|class notes|pdf)[-_0-9]*(\.pdf)?$/i.test(s))
+  if (/^(document|attachment|file|homework|notes|class notes|pdf)[-_0-9]*(\.pdf)?$/i.test(s)) {
     return true;
+  }
   return false;
 }
 
@@ -179,7 +184,11 @@ async function renderBatchesView() {
   if (state.batches.length === 0) {
     el.contentView.innerHTML = `
       <div class="grid-cards">
-        ${Array(8).fill('<div class="card"><div class="card-thumb skeleton"></div><div class="card-content"><div class="skeleton" style="height:18px;width:80%;margin-bottom:8px;"></div><div class="skeleton" style="height:14px;width:50%;"></div></div></div>').join("")}
+        ${Array(8)
+          .fill(
+            '<div class="card"><div class="card-thumb skeleton"></div><div class="card-content"><div class="skeleton" style="height:18px;width:80%;margin-bottom:8px;"></div><div class="skeleton" style="height:14px;width:50%;"></div></div></div>',
+          )
+          .join("")}
       </div>
     `;
 
@@ -256,7 +265,7 @@ function applyBatchFilter() {
   `;
 }
 
-// View: Subjects
+// View: Subjects (uses /v1/{batchId}/get-batch-subjects with details fallback)
 async function renderSubjectsView(batchId) {
   el.filterSection.style.display = "none";
   updateBreadcrumbs({ view: "subjects", params: { batchId } });
@@ -268,10 +277,31 @@ async function renderSubjectsView(batchId) {
   `;
 
   try {
-    const res = await apiGet(`/v1/${batchId}/subject/all/subjects`);
-    const subjects = Array.isArray(res?.data) ? res.data : [];
+    let subjects = [];
 
+    // 1. Primary: /v1/{batchId}/get-batch-subjects
+    try {
+      const res = await apiGet(`/v1/${batchId}/get-batch-subjects`);
+      if (Array.isArray(res?.data) && res.data.length > 0) {
+        subjects = res.data;
+      }
+    } catch {
+      // ignore
+    }
+
+    // 2. Fallback: /v1/{batchId}/details
     if (subjects.length === 0) {
+      try {
+        const detailsRes = await apiGet(`/v1/${batchId}/details`);
+        if (Array.isArray(detailsRes?.data?.subjects)) {
+          subjects = detailsRes.data.subjects;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!subjects || subjects.length === 0) {
       el.contentView.innerHTML =
         '<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No subjects found for this batch.</div>';
       return;
@@ -282,10 +312,11 @@ async function renderSubjectsView(batchId) {
         ${subjects
           .map((s) => {
             const name = s.subject || s.subjectName || "Subject";
+            const targetId = s._id || s.subjectId;
             const img =
               s.imageId?.baseUrl && s.imageId?.key ? `${s.imageId.baseUrl}${s.imageId.key}` : "";
             return `
-              <a href="#/batch/${batchId}/subject/${s._id}" class="card">
+              <a href="#/batch/${batchId}/subject/${targetId}" class="card">
                 <div class="card-thumb">
                   ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(name)}" loading="lazy" />` : '<div class="card-thumb-placeholder">📚</div>'}
                 </div>
@@ -371,13 +402,16 @@ async function renderTopicsView(batchId, subjectId) {
 async function renderContentsView(batchId, subjectId, topicId, tab = state.currentTab) {
   state.currentTab = tab;
   el.filterSection.style.display = "none";
-  updateBreadcrumbs({ view: "contents", params: { batchId, subjectId, topicId } });
+  updateBreadcrumbs({
+    view: "contents",
+    params: { batchId, subjectId, topicId },
+  });
 
   const tabsConfig = [
     { key: "videos", label: "Lectures" },
-    { key: "dppVideos", label: "DPP Videos" },
+    { key: "DppVideos", label: "DPP Videos" },
     { key: "notes", label: "Notes" },
-    { key: "dppNotes", label: "DPP Notes" },
+    { key: "DppNotes", label: "DPPs" },
   ];
 
   const tabsHtml = `
@@ -402,10 +436,33 @@ async function renderContentsView(batchId, subjectId, topicId, tab = state.curre
   el.contentView.innerHTML = tabsHtml;
 
   try {
-    const res = await apiGet(
-      `/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=${topicId}&contentType=${tab}`,
-    );
-    const items = Array.isArray(res?.data) ? res.data : [];
+    let items = [];
+    try {
+      const res = await apiGet(
+        `/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=${topicId}&contentType=${tab}`,
+      );
+      if (Array.isArray(res?.data) && res.data.length > 0) {
+        items = res.data;
+      }
+    } catch {
+      // ignore
+    }
+
+    // Fallback: tag=all
+    if (items.length === 0) {
+      try {
+        const allRes = await apiGet(
+          `/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=all&contentType=${tab}`,
+        );
+        if (Array.isArray(allRes?.data)) {
+          items = allRes.data.filter((i) => i.tags?.some((t) => t._id === topicId));
+          if (items.length === 0) items = allRes.data;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     renderTabItems(items, batchId, tab);
   } catch (err) {
     document.getElementById("tabContentArea").innerHTML = `
@@ -430,13 +487,14 @@ function renderTabItems(items, batchId, tab) {
   }
 
   // Videos
-  if (tab === "videos" || tab === "dppVideos") {
+  if (tab === "videos" || tab === "DppVideos") {
     container.innerHTML = items
       .map((item) => {
         const title = item.topic || item.name || item.videoDetails?.name || "Lecture Video";
         const thumb = item.videoDetails?.image || item.image || "";
         const duration = item.videoDetails?.duration || item.duration || "";
         const lectureId = item._id || item.id;
+        const directUrl = item.videoDetails?.videoUrl || item.videoUrl || item.url || "";
 
         return `
           <div class="item-row">
@@ -452,7 +510,7 @@ function renderTabItems(items, batchId, tab) {
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}')">
+            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${encodeURIComponent(directUrl)}')">
               ▶ Play
             </button>
           </div>
@@ -526,20 +584,26 @@ function renderTabItems(items, batchId, tab) {
 }
 
 // Video Player logic
-window.playVideoDirect = async function (batchId, lectureId, encodedTitle) {
+window.playVideoDirect = async function (batchId, lectureId, encodedTitle, encodedDirectUrl) {
   const title = decodeURIComponent(encodedTitle);
+  const directUrl = encodedDirectUrl ? decodeURIComponent(encodedDirectUrl) : "";
+
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
   el.videoLoadingSpinner.style.display = "grid";
-  el.videoInfoBar.textContent = "Resolving playback URL...";
+  el.videoInfoBar.textContent = "Connecting playback stream...";
 
   try {
-    // Strictly top-level lectureId (data._id) as childId
-    const res = await apiGet(
-      `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
-    );
-    const streamData = res?.data || res;
-    const streamUrl = streamData.url || streamData.videoUrl || streamData.streamUrl;
+    let streamUrl = directUrl;
+
+    // If direct stream URL not in item, fetch from /v1/video-url-details
+    if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) {
+      const res = await apiGet(
+        `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
+      );
+      const streamData = res?.data || res;
+      streamUrl = streamData.url || streamData.videoUrl || streamData.streamUrl || "";
+    }
 
     if (!streamUrl) throw new Error("No playback stream URL returned.");
 
