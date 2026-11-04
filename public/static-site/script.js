@@ -71,11 +71,17 @@ if (el.mainVideoPlayer) {
   el.mainVideoPlayer.oncontextmenu = () => false;
 }
 
-// Utility: Normalize API request with timeout
-async function apiGet(endpoint) {
+// Utility: Normalize API request with timeout and graceful error handling
+async function apiGet(endpoint, timeoutMs = 25000) {
   const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 14000);
+  const timer = setTimeout(() => {
+    try {
+      controller.abort("timeout");
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -87,6 +93,10 @@ async function apiGet(endpoint) {
     return await res.json();
   } catch (err) {
     clearTimeout(timer);
+    const msg = String(err?.message || "").toLowerCase();
+    if (err?.name === "AbortError" || msg.includes("abort") || msg.includes("timeout")) {
+      throw new Error("Connection timed out. Please check your network and tap Retry.");
+    }
     throw err;
   }
 }
@@ -238,6 +248,24 @@ async function renderBatchesView() {
   el.filterSection.style.display = "block";
   updateBreadcrumbs({ view: "batches" });
 
+  // 1. Instant recovery from localStorage cache
+  if (state.batches.length === 0) {
+    try {
+      const cached = localStorage.getItem("pw_static_batches_cache");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          state.batches = parsed;
+          state.filteredBatches = [...state.batches];
+          applyBatchFilter();
+        }
+      }
+    } catch {
+      // Ignore cache parse error
+    }
+  }
+
+  // 2. If still empty, show loading skeleton
   if (state.batches.length === 0) {
     el.contentView.innerHTML = `
       <div class="grid-cards">
@@ -250,22 +278,61 @@ async function renderBatchesView() {
     `;
 
     try {
-      const res = await apiGet("/v1/batches?page=1&limit=20000");
-      state.batches = Array.isArray(res?.data) ? res.data : [];
-      state.filteredBatches = [...state.batches];
-    } catch (err) {
-      el.contentView.innerHTML = `
-        <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
-          <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load batches</h3>
-          <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-          <button class="btn btn-primary" onclick="renderBatchesView()">Retry</button>
-        </div>
-      `;
-      return;
-    }
-  }
+      // Fetch Page 1 with standard fast limit=200
+      const res = await apiGet("/v1/batches?page=1&limit=200");
+      const page1Batches = Array.isArray(res?.data) ? res.data : [];
+      if (page1Batches.length === 0) throw new Error("No batches found.");
 
-  applyBatchFilter();
+      state.batches = page1Batches;
+      state.filteredBatches = [...state.batches];
+
+      try {
+        localStorage.setItem("pw_static_batches_cache", JSON.stringify(state.batches));
+      } catch {}
+
+      applyBatchFilter();
+
+      // Background load subsequent pages if total > 200
+      const total = typeof res?.total === "number" ? res.total : 0;
+      const limit = typeof res?.limit === "number" ? res.limit : 200;
+      if (total > page1Batches.length && limit > 0) {
+        const totalPages = Math.ceil(total / limit);
+        (async () => {
+          for (let p = 2; p <= totalPages; p++) {
+            try {
+              const nextRes = await apiGet(`/v1/batches?page=${p}&limit=${limit}`, 25000);
+              if (Array.isArray(nextRes?.data) && nextRes.data.length > 0) {
+                const existingIds = new Set(state.batches.map((b) => b._id || b.id));
+                const newBatches = nextRes.data.filter((b) => !existingIds.has(b._id || b.id));
+                if (newBatches.length > 0) {
+                  state.batches = state.batches.concat(newBatches);
+                  applyBatchFilter();
+                  try {
+                    localStorage.setItem("pw_static_batches_cache", JSON.stringify(state.batches));
+                  } catch {}
+                }
+              }
+            } catch {
+              // Ignore background fetch error
+            }
+          }
+        })();
+      }
+    } catch (err) {
+      if (state.batches.length === 0) {
+        el.contentView.innerHTML = `
+          <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
+            <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load batches</h3>
+            <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
+            <button class="btn btn-primary" onclick="renderBatchesView()">Retry</button>
+          </div>
+        `;
+        return;
+      }
+    }
+  } else {
+    applyBatchFilter();
+  }
 }
 
 function applyBatchFilter() {

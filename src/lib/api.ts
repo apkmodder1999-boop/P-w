@@ -378,11 +378,11 @@ export function getBatchImageUrl(
 
 /**
  * Fetch completed batches for the website from primary proxy or backup.
- * Endpoint: /v1/batches?page=1&limit=20000
+ * Endpoint: /v1/batches?page=1&limit=200
  * Automatically fetches all pages if the upstream server caps each page (e.g. to 200).
  */
 async function fetchBatchesFromNetwork(): Promise<Batch[]> {
-  // 1. Try primary endpoint: http://a.pimaxer.in/v1/batches?page=1&limit=20000
+  // 1. Try primary endpoint: http://a.pimaxer.in/v1/batches?page=1&limit=200
   try {
     const json1 = await getJSON<{
       success?: boolean;
@@ -390,7 +390,7 @@ async function fetchBatchesFromNetwork(): Promise<Batch[]> {
       limit?: number;
       page?: number;
       data?: RawBatchRecord[];
-    }>(`${API_BASE}/v1/batches?page=1&limit=20000`);
+    }>(`${API_BASE}/v1/batches?page=1&limit=200`);
 
     if (Array.isArray(json1?.data) && json1.data.length > 0) {
       let allRecords: RawBatchRecord[] = [...json1.data];
@@ -405,7 +405,7 @@ async function fetchBatchesFromNetwork(): Promise<Batch[]> {
         for (let p = 2; p <= totalPages; p++) {
           pagePromises.push(
             getJSON<{ data?: RawBatchRecord[] }>(
-              `${API_BASE}/v1/batches?page=${p}&limit=20000`,
+              `${API_BASE}/v1/batches?page=${p}&limit=200`,
             ).catch(() => null),
           );
         }
