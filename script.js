@@ -7,11 +7,24 @@ const API_BASE = "https://apipw.cc.cd";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
 const BATCH_PAGE_SIZE = 60;
+const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
+
+function loadEnrolledBatchesList() {
+  try {
+    const raw = localStorage.getItem(ENROLLED_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 // App State
 const state = {
   batches: [],
   filteredBatches: [],
+  batchViewTab: "all",
+  enrolledBatches: loadEnrolledBatchesList(),
   batchDisplayLimit: BATCH_PAGE_SIZE,
   currentRoute: { view: "batches", params: {} },
   currentTab: "videos",
@@ -43,6 +56,10 @@ const el = {
   searchInput: document.getElementById("searchInput"),
   searchClearBtn: document.getElementById("searchClearBtn"),
   batchStats: document.getElementById("batchStats"),
+  tabAllBatchesBtn: document.getElementById("tabAllBatchesBtn"),
+  tabEnrolledBatchesBtn: document.getElementById("tabEnrolledBatchesBtn"),
+  allBatchesCountPill: document.getElementById("allBatchesCountPill"),
+  enrolledBatchesCountPill: document.getElementById("enrolledBatchesCountPill"),
   contentView: document.getElementById("contentView"),
   themeToggleBtn: document.getElementById("themeToggleBtn"),
   // Video Modal
@@ -410,6 +427,76 @@ async function renderBatchesView() {
 
 window.renderBatchesView = renderBatchesView;
 
+function saveEnrolledBatchesList(list) {
+  state.enrolledBatches = list;
+  try {
+    localStorage.setItem(ENROLLED_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isBatchEnrolled(batchId) {
+  return state.enrolledBatches.some((item) => (item._id || item.id) === batchId);
+}
+
+function updateBatchTabCounts() {
+  if (el.allBatchesCountPill) {
+    el.allBatchesCountPill.textContent = state.batches.length.toLocaleString("en-IN");
+  }
+  if (el.enrolledBatchesCountPill) {
+    el.enrolledBatchesCountPill.textContent = String(state.enrolledBatches.length);
+  }
+  if (el.tabAllBatchesBtn) {
+    el.tabAllBatchesBtn.classList.toggle("active", state.batchViewTab === "all");
+  }
+  if (el.tabEnrolledBatchesBtn) {
+    el.tabEnrolledBatchesBtn.classList.toggle("active", state.batchViewTab === "enrolled");
+  }
+}
+
+window.switchBatchViewTab = function (tab) {
+  state.batchViewTab = tab === "enrolled" ? "enrolled" : "all";
+  updateBatchTabCounts();
+  applyBatchFilter(true);
+};
+
+window.toggleBatchEnroll = function (batchId) {
+  if (!batchId) return;
+  const exists = isBatchEnrolled(batchId);
+  if (exists) {
+    const updated = state.enrolledBatches.filter((item) => (item._id || item.id) !== batchId);
+    saveEnrolledBatchesList(updated);
+  } else {
+    const found =
+      state.batches.find((b) => (b._id || b.id) === batchId) ||
+      state.filteredBatches.find((b) => (b._id || b.id) === batchId);
+    const entry = found
+      ? {
+          _id: found._id || found.id || batchId,
+          id: found._id || found.id || batchId,
+          name: found.name || "Untitled Batch",
+          previewImage:
+            typeof found.previewImage === "string"
+              ? found.previewImage
+              : found.previewImage?.baseUrl && found.previewImage?.key
+                ? `${found.previewImage.baseUrl}${found.previewImage.key}`
+                : found.previewImageId?.baseUrl && found.previewImageId?.key
+                  ? `${found.previewImageId.baseUrl}${found.previewImageId.key}`
+                  : "",
+          class: found.class,
+          byName: found.byName,
+          language: found.language,
+          feeTotal: found.feeTotal ?? found.fee?.total ?? found.fee?.amount ?? 0,
+          enrolledAt: new Date().toISOString(),
+        }
+      : { _id: batchId, id: batchId, name: "Enrolled Batch", enrolledAt: new Date().toISOString() };
+    saveEnrolledBatchesList([entry, ...state.enrolledBatches]);
+  }
+  updateBatchTabCounts();
+  applyBatchFilter(false);
+};
+
 window.loadMoreBatches = function () {
   state.batchDisplayLimit += BATCH_PAGE_SIZE;
   applyBatchFilter(false);
@@ -420,13 +507,17 @@ function applyBatchFilter(resetLimit = true) {
     state.batchDisplayLimit = BATCH_PAGE_SIZE;
   }
 
+  updateBatchTabCounts();
+
+  const sourceList = state.batchViewTab === "enrolled" ? state.enrolledBatches : state.batches;
+
   const q = (el.searchInput.value || "").trim().toLowerCase();
   el.searchClearBtn.style.display = q ? "block" : "none";
 
   if (!q) {
-    state.filteredBatches = state.batches;
+    state.filteredBatches = sourceList;
   } else {
-    state.filteredBatches = state.batches.filter((b) => {
+    state.filteredBatches = sourceList.filter((b) => {
       const name = (b.name || "").toLowerCase();
       const byName = (b.byName || "").toLowerCase();
       const cls = (b.class || "").toLowerCase();
@@ -444,19 +535,34 @@ function applyBatchFilter(resetLimit = true) {
 
   const visibleBatches = state.filteredBatches.slice(0, state.batchDisplayLimit);
   const totalMatching = state.filteredBatches.length;
-  const totalAll = state.batches.length;
+  const totalAll = sourceList.length;
 
-  el.batchStats.textContent =
-    totalMatching === totalAll
-      ? `Showing ${visibleBatches.length} of ${totalAll} batches`
-      : `Showing ${visibleBatches.length} of ${totalMatching} matching batches (${totalAll} total)`;
+  if (state.batchViewTab === "enrolled") {
+    el.batchStats.textContent =
+      totalAll === 0
+        ? "No enrolled batches yet"
+        : `Showing ${visibleBatches.length} of ${totalMatching} enrolled batch${totalMatching === 1 ? "" : "es"}`;
+  } else {
+    el.batchStats.textContent =
+      totalMatching === totalAll
+        ? `Showing ${visibleBatches.length} of ${totalAll} batches`
+        : `Showing ${visibleBatches.length} of ${totalMatching} matching batches (${totalAll} total)`;
+  }
 
   if (totalMatching === 0) {
-    el.contentView.innerHTML = `
-      <div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">
-        No batches match your search "${escapeHtml(q)}".
-      </div>
-    `;
+    el.contentView.innerHTML =
+      state.batchViewTab === "enrolled" && !q
+        ? `
+          <div class="item-row" style="flex-direction:column;justify-content:center;text-align:center;padding:3rem;gap:0.85rem;color:var(--text-muted);">
+            <p>You haven't enrolled in any batch yet. Click <strong>Enroll Now</strong> on any batch to save it here.</p>
+            <button type="button" class="btn btn-primary" onclick="switchBatchViewTab('all')">Explore Batches</button>
+          </div>
+        `
+        : `
+          <div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">
+            No batches match your search "${escapeHtml(q)}".
+          </div>
+        `;
     return;
   }
 
@@ -471,6 +577,10 @@ function applyBatchFilter(resetLimit = true) {
         </div>
       `
       : "";
+
+  const studyCapIcon = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>`;
+  const enrollBookmarkIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/></svg>`;
+  const enrolledCheckIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
 
   el.contentView.innerHTML = `
     <div class="grid-cards">
@@ -489,22 +599,63 @@ function applyBatchFilter(resetLimit = true) {
           const name = escapeHtml(b.name || "Untitled Batch");
           const cls = escapeHtml(b.class ? `Class ${b.class}` : b.byName || "");
           const lang = escapeHtml(b.language || "");
+          const enrolled = isBatchEnrolled(id);
+          const rawFee = Number(b.feeTotal ?? b.fee?.total ?? b.fee?.amount ?? 0);
+          const strikeFeeHtml =
+            rawFee > 0
+              ? `<span class="batch-price-strike">₹${rawFee.toLocaleString("en-IN")}</span>`
+              : "";
 
           return `
-            <a href="#/batch/${id}" class="card">
-              ${
-                thumb
-                  ? `<img src="${escapeHtml(thumb)}" alt="${name}" class="card-thumb" loading="lazy" />`
-                  : `<div class="card-thumb-placeholder">PW</div>`
-              }
+            <div class="card">
+              <a href="#/batch/${id}" class="card-thumb-link">
+                ${
+                  thumb
+                    ? `<img src="${escapeHtml(thumb)}" alt="${name}" class="card-thumb" loading="lazy" />`
+                    : `<div class="card-thumb-placeholder">PW</div>`
+                }
+                ${
+                  enrolled
+                    ? `<span class="card-enrolled-badge">${enrolledCheckIcon}<span>Enrolled</span></span>`
+                    : ""
+                }
+              </a>
               <div class="card-content">
-                <h2 class="card-title">${name}</h2>
-                <div class="card-meta">
-                  ${cls ? `<span class="badge badge-primary">${cls}</span>` : ""}
-                  ${lang ? `<span class="badge">${lang}</span>` : ""}
+                <a href="#/batch/${id}" class="card-title-link">
+                  <h2 class="card-title">${name}</h2>
+                </a>
+                ${
+                  cls || lang
+                    ? `<div class="card-meta">
+                        ${cls ? `<span class="badge badge-primary">${cls}</span>` : ""}
+                        ${lang ? `<span class="badge">${lang}</span>` : ""}
+                      </div>`
+                    : ""
+                }
+                <div class="card-footer-actions">
+                  <div class="batch-price-row">
+                    <span class="batch-price-free">₹ FREE</span>
+                    ${strikeFeeHtml}
+                  </div>
+                  <span class="batch-free-pill">100% Free For Students</span>
+                  <a href="#/batch/${id}" class="batch-btn-study">
+                    ${studyCapIcon}
+                    <span>Study</span>
+                  </a>
+                  <button
+                    type="button"
+                    class="batch-btn-enroll ${enrolled ? "is-enrolled" : ""}"
+                    onclick="toggleBatchEnroll('${escapeHtml(id)}')"
+                  >
+                    ${
+                      enrolled
+                        ? `${enrolledCheckIcon}<span>Enrolled</span>`
+                        : `<span>Enroll Now</span>${enrollBookmarkIcon}`
+                    }
+                  </button>
                 </div>
               </div>
-            </a>
+            </div>
           `;
         })
         .join("")}

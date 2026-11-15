@@ -253,10 +253,33 @@ body {
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
 }
 
+.card-thumb-link {
+  display: block;
+  position: relative;
+  text-decoration: none;
+}
+
+.card-enrolled-badge {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.94);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+}
+
 .card-thumb {
   width: 100%;
   aspect-ratio: 16 / 9;
   object-fit: cover;
+  display: block;
   background: var(--surface-2);
 }
 
@@ -277,6 +300,15 @@ body {
   flex-direction: column;
   flex: 1;
   gap: 0.45rem;
+}
+
+.card-title-link {
+  text-decoration: none;
+  color: inherit;
+}
+
+.card-title-link:hover .card-title {
+  color: var(--primary);
 }
 
 .card-title {
@@ -1048,4 +1080,169 @@ body {
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+/* Batch View Tabs (All Batches / My Batches) */
+.batch-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.batch-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-view-tab:hover {
+  color: var(--text-main);
+  border-color: var(--primary);
+}
+
+.batch-view-tab.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+}
+
+.batch-tab-count {
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.batch-view-tab.active .batch-tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* Batch Card Footer: Blue Price + 100% Free Badge + Study & Enroll Now Buttons */
+.card-footer-actions {
+  margin-top: auto;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.batch-price-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.batch-price-free {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #3b82f6;
+  letter-spacing: -0.01em;
+}
+
+[data-theme="light"] .batch-price-free {
+  color: #2563eb;
+}
+
+.batch-price-strike {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.batch-free-pill {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 0.28rem 0.65rem;
+  border-radius: 6px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.batch-btn-study {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.62rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-main);
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-btn-study:hover {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+  color: #60a5fa;
+}
+
+[data-theme="light"] .batch-btn-study:hover {
+  color: #2563eb;
+}
+
+.batch-btn-enroll {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.68rem 1rem;
+  border-radius: 10px;
+  border: 1px solid #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-btn-enroll:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
+.batch-btn-enroll:active {
+  transform: scale(0.985);
+}
+
+.batch-btn-enroll.is-enrolled {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #60a5fa;
+}
+
+[data-theme="light"] .batch-btn-enroll.is-enrolled {
+  background: rgba(37, 99, 235, 0.1);
+  color: #2563eb;
+}
+
+.batch-btn-enroll.is-enrolled:hover {
+  background: rgba(37, 99, 235, 0.22);
 }

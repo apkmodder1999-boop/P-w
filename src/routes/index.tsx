@@ -292,7 +292,7 @@ function BatchesPage() {
                         />
                         {/* Enrolled Badge */}
                         {enrolled && (
-                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-emerald-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
+                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-blue-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
                             <CheckCircle2 className="h-3 w-3" />
                             <span>Enrolled</span>
                           </div>
@@ -307,7 +307,7 @@ function BatchesPage() {
                       <div className="relative h-44 w-full bg-gradient-to-br from-primary/10 to-primary/20 flex items-center justify-center text-primary font-bold text-xl border-b border-border">
                         {b.name.slice(0, 2).toUpperCase()}
                         {enrolled && (
-                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-emerald-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
+                          <div className="absolute left-3 top-3 flex items-center gap-1 rounded-md bg-blue-600/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs">
                             <CheckCircle2 className="h-3 w-3" />
                             <span>Enrolled</span>
                           </div>
@@ -351,23 +351,23 @@ function BatchesPage() {
                     </div>
                   </div>
 
-                  <div className="border-t border-border bg-surface-2/40 px-5 py-3.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-emerald-500">
+                  <div className="border-t border-border bg-surface-2/40 px-5 py-4 flex flex-col gap-2.5">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-base font-extrabold text-blue-500">₹ FREE</span>
                       {b.feeTotal ? (
-                        <span className="text-muted-foreground line-through mr-1 font-normal">
+                        <span className="text-xs text-muted-foreground line-through">
                           ₹{b.feeTotal?.toLocaleString("en-IN")}
                         </span>
                       ) : null}
-                      FREE ACCESS
-                    </span>
-
-                    <div className="flex items-center gap-2">
-                      <EnrollButton batch={b} variant="compact" showUnenrollOption={false} />
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-primary group-hover:text-primary transition">
-                        <span>{enrolled ? "Study" : "Explore"}</span>
-                        <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
-                      </span>
                     </div>
+                    <span className="inline-block self-start rounded-md bg-blue-600 px-2.5 py-1 text-xs font-bold text-white">
+                      100% Free For Students
+                    </span>
+                    <div className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-bold text-foreground transition group-hover:border-blue-500 group-hover:text-blue-400">
+                      <GraduationCap className="h-4 w-4" />
+                      <span>Study</span>
+                    </div>
+                    <EnrollButton batch={b} variant="card" showUnenrollOption={false} />
                   </div>
                 </Link>
               );

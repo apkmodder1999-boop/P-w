@@ -68,6 +68,26 @@
     <main class="main-container">
       <!-- Search / Filter Bar (Visible on Batches View) -->
       <div id="filterSection" class="filter-section">
+        <div id="batchViewTabs" class="batch-view-tabs">
+          <button
+            type="button"
+            id="tabAllBatchesBtn"
+            class="batch-view-tab active"
+            onclick="switchBatchViewTab('all')"
+          >
+            All Batches
+            <span id="allBatchesCountPill" class="batch-tab-count">0</span>
+          </button>
+          <button
+            type="button"
+            id="tabEnrolledBatchesBtn"
+            class="batch-view-tab"
+            onclick="switchBatchViewTab('enrolled')"
+          >
+            My Batches
+            <span id="enrolledBatchesCountPill" class="batch-tab-count">0</span>
+          </button>
+        </div>
         <div class="search-input-wrapper">
           <svg
             class="search-icon"
