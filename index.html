@@ -154,6 +154,42 @@
             <div class="spinner"></div>
             <p>Loading lecture stream...</p>
           </div>
+          <div id="videoUnplayableOverlay" class="video-unplayable-overlay" style="display: none">
+            <div class="unplayable-card">
+              <div class="unplayable-icon">!</div>
+              <h4 class="unplayable-title">Unable to play in browser</h4>
+              <p id="unplayableReasonText" class="unplayable-reason">
+                This stream URL cannot be played directly in the browser player. Copy the URL below
+                to open it in VLC, MX Player, or 1DM.
+              </p>
+              <div class="unplayable-url-box">
+                <input
+                  type="text"
+                  id="unplayableUrlInput"
+                  class="unplayable-url-input"
+                  readonly
+                  aria-label="Lecture stream URL"
+                />
+                <button type="button" id="copyUnplayableUrlBtn" class="btn btn-primary">
+                  Copy URL
+                </button>
+              </div>
+              <div class="unplayable-actions">
+                <a
+                  id="unplayableOpenLinkBtn"
+                  href="#"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="toolbar-link-btn"
+                >
+                  Open Link
+                </a>
+                <button type="button" id="tryIframeFallbackBtn" class="toolbar-link-btn">
+                  Try iFrame Player
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="player-toolbar">
           <div class="player-toolbar-left">
@@ -180,6 +216,26 @@
                 <button type="button" class="speed-btn" data-speed="2">2x</button>
               </div>
             </div>
+            <button
+              type="button"
+              id="playerCopyUrlBtn"
+              class="toolbar-link-btn"
+              title="Copy stream URL"
+              style="display: none"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="playerCopyUrlLabel">Copy URL</span>
+            </button>
             <a
               id="playerOpenLinkBtn"
               href="#"

@@ -257,10 +257,7 @@ function VideoRow({
   // Strictly use top-level lecture item._id (data._id) as primary lectureId
   const lectureId = item._id || item.id;
   const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id;
-  const fallbackStreamUrl =
-    item.url ||
-    item.videoDetails?.videoUrl ||
-    (videoDetailsId ? `https://apipw.cc.cd/stream/${videoDetailsId}/video.mp4` : undefined);
+  const fallbackStreamUrl = item.url || item.videoDetails?.videoUrl || undefined;
   const thumb = item.videoDetails?.image || item.image;
   const title = item.topic || item.name || item.videoDetails?.name || "Lecture Video";
   const duration = item.videoDetails?.duration || item.duration;

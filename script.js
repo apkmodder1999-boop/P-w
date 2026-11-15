@@ -55,7 +55,15 @@ const el = {
   playerQualitySelect: document.getElementById("playerQualitySelect"),
   playerSpeedContainer: document.getElementById("playerSpeedContainer"),
   videoLoadingSpinner: document.getElementById("videoLoadingSpinner"),
+  videoUnplayableOverlay: document.getElementById("videoUnplayableOverlay"),
+  unplayableReasonText: document.getElementById("unplayableReasonText"),
+  unplayableUrlInput: document.getElementById("unplayableUrlInput"),
+  copyUnplayableUrlBtn: document.getElementById("copyUnplayableUrlBtn"),
+  unplayableOpenLinkBtn: document.getElementById("unplayableOpenLinkBtn"),
+  tryIframeFallbackBtn: document.getElementById("tryIframeFallbackBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
+  playerCopyUrlBtn: document.getElementById("playerCopyUrlBtn"),
+  playerCopyUrlLabel: document.getElementById("playerCopyUrlLabel"),
   playerOpenLinkBtn: document.getElementById("playerOpenLinkBtn"),
   // PDF Modal
   pdfModal: document.getElementById("pdfModal"),
@@ -100,6 +108,110 @@ async function apiGet(endpoint, timeoutMs = 25000) {
       throw new Error("Connection timed out. Please check your network and tap Retry.");
     }
     throw err;
+  }
+}
+
+// Fetch plain-text or JSON video URL from /url1/get-video-url
+async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
+  const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort("timeout");
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      headers: { accept: "text/plain, application/json, */*" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+
+    const raw = (await res.text()).trim();
+    if (!raw) return "";
+
+    if (raw.startsWith("{") || raw.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed?.data?.url || parsed?.data?.videoUrl || parsed?.videoUrl || parsed?.url || "";
+      } catch {
+        return "";
+      }
+    }
+
+    if (/^https?:\/\//i.test(raw) || raw.startsWith("/stream/")) {
+      return raw;
+    }
+
+    return "";
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function hideUnplayableOverlay() {
+  if (el.videoUnplayableOverlay) {
+    el.videoUnplayableOverlay.style.display = "none";
+  }
+}
+
+function showUnplayableOverlay(streamUrl, reason) {
+  if (state.hlsInstance) {
+    state.hlsInstance.destroy();
+    state.hlsInstance = null;
+  }
+  if (el.mainVideoPlayer) {
+    el.mainVideoPlayer.pause();
+    el.mainVideoPlayer.style.display = "none";
+  }
+  if (el.mainIframePlayer) {
+    el.mainIframePlayer.style.display = "none";
+  }
+  if (el.unplayableReasonText && reason) {
+    el.unplayableReasonText.textContent = reason;
+  }
+  if (el.unplayableUrlInput) {
+    el.unplayableUrlInput.value = streamUrl || "";
+  }
+  if (el.unplayableOpenLinkBtn) {
+    el.unplayableOpenLinkBtn.href = streamUrl || "#";
+  }
+  if (el.copyUnplayableUrlBtn) {
+    el.copyUnplayableUrlBtn.textContent = "Copy URL";
+  }
+  if (el.videoUnplayableOverlay) {
+    el.videoUnplayableOverlay.style.display = "flex";
   }
 }
 
@@ -711,10 +823,7 @@ function renderContentsList(container) {
         const duration = item.videoDetails?.duration || item.duration || "";
         const lectureId = item._id || item.id;
         const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id || "";
-        const fallbackUrl =
-          item.url ||
-          item.videoDetails?.videoUrl ||
-          (videoDetailsId ? `${API_BASE}/stream/${videoDetailsId}/video.mp4` : "");
+        const fallbackUrl = item.url || item.videoDetails?.videoUrl || "";
 
         return `
           <div class="item-row">
@@ -865,7 +974,7 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using official video-url-details endpoint
+// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using /url1/get-video-url endpoint
 function applyPlayerMode(mode) {
   state.playerMode = mode;
 
@@ -875,6 +984,8 @@ function applyPlayerMode(mode) {
   const streamUrl = state.activePlayback?.streamUrl;
   const title = state.activePlayback?.title || "Lecture";
 
+  hideUnplayableOverlay();
+
   if (mode === "html5") {
     if (el.mainIframePlayer) {
       el.mainIframePlayer.style.display = "none";
@@ -883,9 +994,19 @@ function applyPlayerMode(mode) {
 
     if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
     if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
-    if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
 
     if (!streamUrl) return;
+
+    // Native HTML5 / Hls.js cannot play DASH .mpd streams directly; offer Copy URL immediately
+    if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
+      showUnplayableOverlay(
+        streamUrl,
+        "This lecture uses a DASH (.mpd) stream which cannot play directly in the HTML5 player. Copy the URL below to play it in VLC, MX Player, or 1DM.",
+      );
+      return;
+    }
+
+    if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
 
     if (state.hlsInstance) {
       state.hlsInstance.destroy();
@@ -893,6 +1014,7 @@ function applyPlayerMode(mode) {
     }
 
     if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
+      let fatalRetries = 0;
       const hls = new window.Hls({
         capLevelToPlayerSize: false,
         autoStartLoad: true,
@@ -922,16 +1044,16 @@ function applyPlayerMode(mode) {
 
       hls.on(window.Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
-          switch (data.type) {
-            case window.Hls.ErrorTypes.NETWORK_ERROR:
-              hls.startLoad();
-              break;
-            case window.Hls.ErrorTypes.MEDIA_ERROR:
-              hls.recoverMediaError();
-              break;
-            default:
-              hls.destroy();
-              break;
+          fatalRetries += 1;
+          if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad();
+          } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else {
+            showUnplayableOverlay(
+              streamUrl,
+              "Unable to play this HLS stream in the browser. Copy the URL below to open it in an external player.",
+            );
           }
         }
       });
@@ -966,6 +1088,51 @@ function applyPlayerMode(mode) {
   }
 }
 
+if (el.mainVideoPlayer) {
+  el.mainVideoPlayer.addEventListener("error", () => {
+    if (state.playerMode === "html5" && state.activePlayback?.streamUrl) {
+      showUnplayableOverlay(
+        state.activePlayback.streamUrl,
+        "This video URL could not be played in the browser player. Copy the URL below to open it in an external player.",
+      );
+    }
+  });
+}
+
+if (el.copyUnplayableUrlBtn) {
+  el.copyUnplayableUrlBtn.addEventListener("click", async () => {
+    const url = el.unplayableUrlInput?.value || state.activePlayback?.streamUrl || "";
+    const ok = await copyTextToClipboard(url);
+    el.copyUnplayableUrlBtn.textContent = ok ? "Copied!" : "Select & Copy";
+    if (!ok && el.unplayableUrlInput) {
+      el.unplayableUrlInput.focus();
+      el.unplayableUrlInput.select();
+    }
+    setTimeout(() => {
+      if (el.copyUnplayableUrlBtn) el.copyUnplayableUrlBtn.textContent = "Copy URL";
+    }, 2000);
+  });
+}
+
+if (el.playerCopyUrlBtn) {
+  el.playerCopyUrlBtn.addEventListener("click", async () => {
+    const url = state.activePlayback?.streamUrl || "";
+    const ok = await copyTextToClipboard(url);
+    if (el.playerCopyUrlLabel) {
+      el.playerCopyUrlLabel.textContent = ok ? "Copied!" : "Copy failed";
+      setTimeout(() => {
+        if (el.playerCopyUrlLabel) el.playerCopyUrlLabel.textContent = "Copy URL";
+      }, 2000);
+    }
+  });
+}
+
+if (el.tryIframeFallbackBtn) {
+  el.tryIframeFallbackBtn.addEventListener("click", () => {
+    applyPlayerMode("iframe");
+  });
+}
+
 window.playVideoDirect = async function (
   batchId,
   lectureId,
@@ -977,13 +1144,19 @@ window.playVideoDirect = async function (
   const title = decodeURIComponent(encodedTitle);
   const duration = decodeURIComponent(encodedDuration || "");
   const fallbackUrl = decodeURIComponent(encodedFallbackUrl || "");
+  const subjectId = decodeURIComponent(
+    state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
+  );
 
+  hideUnplayableOverlay();
   el.videoModalTitle.textContent = title;
   el.videoModal.style.display = "flex";
   el.videoLoadingSpinner.style.display = "grid";
 
   if (el.mainIframePlayer) el.mainIframePlayer.style.display = "none";
   if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
+  if (el.playerCopyUrlBtn) el.playerCopyUrlBtn.style.display = "none";
+  if (el.playerOpenLinkBtn) el.playerOpenLinkBtn.style.display = "none";
 
   if (el.playerDurationText) {
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
@@ -991,17 +1164,15 @@ window.playVideoDirect = async function (
 
   let streamUrl = "";
 
-  // 1. PRIMARY: Call official stream URL resolver endpoint
+  // 1. PRIMARY: Fetch lecture stream URL from /url1/get-video-url
   try {
-    const res = await apiGet(
-      `/v1/video-url-details?parentId=${batchId}&childId=${lectureId}&batchId=${batchId}`,
-    );
-    streamUrl = res?.data?.url || res?.data?.videoUrl || res?.videoUrl || res?.url || "";
+    const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
+    streamUrl = await fetchVideoUrlText(primaryEndpoint, 25000);
   } catch (primaryErr) {
-    console.warn("Primary /v1/video-url-details failed, attempting fallback:", primaryErr);
+    console.warn("Primary /url1/get-video-url failed:", primaryErr);
   }
 
-  // 2. FALLBACK: Only if primary failed or didn't return streamUrl
+  // 2. FALLBACK: Only if primary failed or returned empty, use URL from lecture item metadata if present
   if (!streamUrl) {
     const item = state.contentPagination.items.find(
       (i) =>
@@ -1009,13 +1180,7 @@ window.playVideoDirect = async function (
         (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
     );
 
-    const candidateFallback =
-      fallbackUrl ||
-      item?.url ||
-      item?.videoDetails?.videoUrl ||
-      (_videoDetailsId ? `${API_BASE}/stream/${_videoDetailsId}/video.mp4` : "") ||
-      (item?.videoDetails?._id ? `${API_BASE}/stream/${item.videoDetails._id}/video.mp4` : "");
-
+    const candidateFallback = fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "";
     if (candidateFallback) {
       streamUrl = candidateFallback;
     }
@@ -1023,21 +1188,12 @@ window.playVideoDirect = async function (
 
   if (streamUrl) {
     streamUrl = streamUrl.trim();
-    if (streamUrl.startsWith("/stream/")) {
-      streamUrl = `${API_BASE}${streamUrl}`;
-    } else {
-      streamUrl = streamUrl
-        .replace(/^https?:\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
-        .replace(/^\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
-        .replace(/^http:\/\/apipw\.cc\.cd\//i, `${API_BASE}/`)
-        .replace(/^\/\/apipw\.cc\.cd\//i, `${API_BASE}/`);
-    }
   }
 
   if (!streamUrl) {
     el.videoLoadingSpinner.style.display = "none";
     if (el.playerDurationText) {
-      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Playback stream URL not found in primary endpoint or fallback.</span>`;
+      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Stream URL not available for this lecture.</span>`;
     }
     return;
   }
@@ -1049,6 +1205,11 @@ window.playVideoDirect = async function (
     duration,
     streamUrl,
   };
+
+  if (el.playerCopyUrlBtn) {
+    el.playerCopyUrlBtn.style.display = "inline-flex";
+    if (el.playerCopyUrlLabel) el.playerCopyUrlLabel.textContent = "Copy URL";
+  }
 
   if (el.playerOpenLinkBtn) {
     el.playerOpenLinkBtn.href = streamUrl;
@@ -1093,6 +1254,7 @@ document.querySelectorAll(".speed-btn").forEach((btn) => {
 
 el.closeVideoBtn.addEventListener("click", () => {
   el.videoModal.style.display = "none";
+  hideUnplayableOverlay();
   if (state.hlsInstance) {
     state.hlsInstance.destroy();
     state.hlsInstance = null;

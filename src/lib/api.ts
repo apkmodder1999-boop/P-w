@@ -1042,88 +1042,52 @@ export function getContentDuration(
 
 const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 
-export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
-
 /**
- * Fetches video metadata and direct MP4 streaming URL by video ID and parent/batch ID directly from apipw.cc.cd:
- * 1) https://apipw.cc.cd/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
- * 2) https://apipw.cc.cd/v1/videos/{videoId} (direct CORS fetch with access-control-allow-origin: *)
+ * Fetches lecture streaming URL from apipw.cc.cd:
+ * https://apipw.cc.cd/url1/get-video-url?batch_id={batchId}&childId={lectureId}&subject_id={subjectId}
  */
 export async function fetchVideoById(
   videoId: string,
   parentId?: string,
+  subjectId?: string,
 ): Promise<VideoDetails | null> {
-  if (!videoId || !videoId.trim()) return null;
+  if (!videoId || !videoId.trim() || !parentId) return null;
   const cleanId = videoId.trim();
-  const token = getStoredToken();
-  const authHeader: Record<string, string> = {};
-  if (token) {
-    authHeader["authorization"] = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
-  }
 
-  // 1. Primary: If parentId (bachhaID / batchId) is available, use official endpoint
-  // https://apipw.cc.cd/v1/video-url-details?parentId={bachhaID}&childId={lectureid}
-  if (parentId) {
-    try {
-      const directRes = await fetchWithTimeout(
-        `${API_BASE}/v1/video-url-details?parentId=${parentId}&childId=${cleanId}&batchId=${parentId}`,
-        {
-          headers: {
-            accept: "application/json",
-            "client-type": "WEB",
-            referer: "https://peedablu.com/",
-            origin: "https://peedablu.com",
-            ...authHeader,
-          },
-        },
-        8000,
-      );
-      if (directRes.ok) {
-        const json = (await directRes.json()) as {
-          success?: boolean;
-          data?: VideoDetails & { url?: string };
-          videoUrl?: string;
-          url?: string;
-        };
-        const rawUrl = json?.data?.videoUrl || json?.data?.url || json?.videoUrl || json?.url;
-        if (rawUrl && typeof rawUrl === "string") {
-          const streamUrl = buildPimaxerStreamUrl(rawUrl);
-          return {
-            _id: cleanId,
-            id: cleanId,
-            ...json.data,
-            videoUrl: streamUrl,
-          };
-        }
-      }
-    } catch {
-      /* fallback */
-    }
-  }
-
-  // 2. Direct fetch to https://apipw.cc.cd/v1/videos/{videoId}
   try {
-    const res = await fetchWithTimeout(
-      `${API_BASE}/v1/videos/${cleanId}`,
-      { headers: { accept: "application/json", ...authHeader } },
-      8000,
+    const url1Res = await fetchWithTimeout(
+      `${API_BASE}/url1/get-video-url?batch_id=${encodeURIComponent(parentId)}&childId=${encodeURIComponent(cleanId)}&subject_id=${encodeURIComponent(subjectId || "")}`,
+      { headers: { accept: "text/plain, application/json, */*" } },
+      20000,
     );
-    if (res.ok) {
-      const json = (await res.json()) as { success?: boolean; data?: VideoDetails };
-      if (json?.data) {
-        const vid = { ...json.data };
-        const rawUrl = vid.videoUrl?.trim();
-        if (rawUrl && rawUrl.length > 0) {
-          vid.videoUrl = buildPimaxerStreamUrl(rawUrl);
-          return vid;
+    if (url1Res.ok) {
+      const rawText = (await url1Res.text()).trim();
+      let resolvedUrl = "";
+      if (rawText.startsWith("{") || rawText.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(rawText) as {
+            data?: { url?: string; videoUrl?: string };
+            url?: string;
+            videoUrl?: string;
+          };
+          resolvedUrl =
+            parsed?.data?.url || parsed?.data?.videoUrl || parsed?.videoUrl || parsed?.url || "";
+        } catch {
+          resolvedUrl = "";
         }
-        if (vid._id || vid.id) {
-          return vid;
-        }
+      } else if (/^https?:\/\//i.test(rawText)) {
+        resolvedUrl = rawText;
+      }
+      if (resolvedUrl) {
+        return {
+          _id: cleanId,
+          id: cleanId,
+          videoUrl: buildPimaxerStreamUrl(resolvedUrl),
+        };
       }
     }
   } catch {
-    /* fallback */
+    // Ignore error
   }
 
   return null;
@@ -1136,20 +1100,17 @@ export function extractVideoId(urlOrId?: string): string | undefined {
   if (!urlOrId) return undefined;
   const trimmed = urlOrId.trim();
 
-  // If already a UUID
   if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(trimmed)) {
     return trimmed;
   }
 
-  // Match UUID or ID right before /master.(m3u8|mpd) or /video.mp4
   const masterMatch = trimmed.match(
-    /([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|[a-zA-Z0-9_-]{12,})\/(?:master\.(?:m3u8|mpd)|video\.mp4)/i,
+    /([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|[a-zA-Z0-9_-]{12,})\/master\.(?:m3u8|mpd)/i,
   );
   if (masterMatch?.[1]) {
     return masterMatch[1];
   }
 
-  // Match UUID in URL pathname
   const uuidMatch = trimmed.match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/i);
   if (uuidMatch?.[0]) {
     return uuidMatch[0];
@@ -1158,27 +1119,8 @@ export function extractVideoId(urlOrId?: string): string | undefined {
   return undefined;
 }
 
-/** Builds the ultra-fast MP4 stream URL on apipw.cc.cd */
-export function buildUltraFastMp4StreamUrl(streamUuid: string): string {
-  return `${API_BASE}/stream/${streamUuid}/video.mp4`;
-}
-
-/** Converts any direct CDN or manifest URL to the HLS format */
-function mirrorHls(url?: string) {
-  if (!url) return undefined;
-  const videoId = extractVideoId(url);
-  if (videoId) {
-    return `https://stream.srv-1.pimaxer.in/${videoId}/master.m3u8`;
-  }
-  return undefined;
-}
-
 /**
- * Resolves the playback source URL:
- * 1) Queries /v1/video-url-details?parentId={batchId}&childId={lectureId}
- * 2) Resolves direct MP4 URL from /v1/videos/{lectureId}
- * 3) Resolves from video-url details proxy
- * 4) Fallback to player worker proxy
+ * Resolves the playback source URL via /url1/get-video-url, falling back to directUrl if provided.
  */
 export async function resolvePlayback(
   batchId: string,
@@ -1186,43 +1128,22 @@ export async function resolvePlayback(
   lectureId: string,
   directUrl?: string,
 ): Promise<Playback | undefined> {
-  // 1. Try resolving video details and direct MP4 URL using parentId (batchId) and childId (lectureId)
-  const videoData = await fetchVideoById(lectureId, batchId);
+  const videoData = await fetchVideoById(lectureId, batchId, subjectId);
   if (videoData?.videoUrl) {
     const streamUrl = normalizeVideoUrl(videoData.videoUrl);
     return {
       src: streamUrl,
-      isDirectMp4: streamUrl.endsWith(".mp4") || streamUrl.includes("/stream/"),
+      isDirectMp4: streamUrl.endsWith(".mp4"),
       videoDetails: videoData,
     };
   }
 
-  // 2. If directUrl is an MP4 or stream URL on pimaxer, normalize
-  if (directUrl && (directUrl.includes("/stream/") || directUrl.includes(".mp4"))) {
-    const cleanUrl = normalizeVideoUrl(directUrl);
-    return { src: cleanUrl, isDirectMp4: true };
-  }
-
-  // 3. If directUrl contains a videoId, try querying video endpoint with that ID
-  const directVideoId = extractVideoId(directUrl);
-  if (directVideoId && directVideoId !== lectureId) {
-    const directData = await fetchVideoById(directVideoId, batchId);
-    if (directData?.videoUrl) {
-      const streamUrl = normalizeVideoUrl(directData.videoUrl);
-      return {
-        src: streamUrl,
-        isDirectMp4: streamUrl.endsWith(".mp4") || streamUrl.includes("/stream/"),
-        videoDetails: directData,
-      };
-    }
-  }
-
   if (directUrl) {
     const cleanUrl = normalizeVideoUrl(directUrl);
-    if (cleanUrl.endsWith(".mp4") || cleanUrl.includes("/stream/")) {
+    if (cleanUrl.endsWith(".mp4")) {
       return { src: cleanUrl, isDirectMp4: true };
     }
-    return { src: toHls(directUrl) };
+    return { src: toHls(cleanUrl) };
   }
   return undefined;
 }

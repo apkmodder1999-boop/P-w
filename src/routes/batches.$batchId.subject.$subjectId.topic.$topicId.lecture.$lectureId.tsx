@@ -19,6 +19,8 @@ import {
   Flame,
   X,
   ExternalLink,
+  Copy,
+  AlertTriangle,
 } from "lucide-react";
 import {
   API_BASE,
@@ -132,52 +134,29 @@ function LecturePage() {
     },
   });
 
-  // 2. Query direct stream via apipw.cc.cd/v1/video-url-details?parentId={batchId}&childId={lectureId}
+  // 2. Query direct stream via apipw.cc.cd/url1/get-video-url
   const {
     data: videoData,
     isLoading: videoLoading,
     refetch: refetchVideo,
   } = useQuery({
-    queryKey: ["lecture-video-stream", batchId, lectureId, itemData?._id],
+    queryKey: ["lecture-video-stream", batchId, subjectId, lectureId, itemData?._id],
     queryFn: async () => {
       const topLevelLectureId = itemData?._id || itemData?.id || lectureId;
 
-      // 1. PRIMARY: Strictly fetch stream URL via dedicated stream resolver endpoint
+      // 1. PRIMARY: Fetch stream URL via /url1/get-video-url
       if (topLevelLectureId) {
         try {
-          const vDirect = await fetchVideoById(topLevelLectureId, batchId);
+          const vDirect = await fetchVideoById(topLevelLectureId, batchId, subjectId);
           if (vDirect?.videoUrl) return vDirect;
         } catch {
           // ignore and fall back
         }
       }
 
-      // 2. Dedicated resolvePlayback endpoint
-      try {
-        const playback = await resolvePlayback(batchId, subjectId, topLevelLectureId);
-        if (playback?.src) {
-          return {
-            _id: topLevelLectureId,
-            videoUrl: playback.src,
-            name: itemData?.videoDetails?.name || itemData?.topic || itemData?.name,
-            duration: itemData?.videoDetails?.duration || itemData?.duration,
-            image: itemData?.videoDetails?.image || itemData?.image,
-          };
-        }
-      } catch {
-        // ignore and fall back
-      }
-
-      // 3. FALLBACK: Item content url or direct stream path
+      // 2. FALLBACK: Item content url if present
       const fallbackUrl =
-        itemData?.url ||
-        itemData?.videoDetails?.videoUrl ||
-        searchFallbackUrl ||
-        (itemData?.videoDetails?._id
-          ? `https://apipw.cc.cd/stream/${itemData.videoDetails._id}/video.mp4`
-          : searchVideoId
-            ? `https://apipw.cc.cd/stream/${searchVideoId}/video.mp4`
-            : undefined);
+        itemData?.url || itemData?.videoDetails?.videoUrl || searchFallbackUrl || undefined;
 
       if (fallbackUrl) {
         return {
@@ -290,16 +269,13 @@ function LecturePlayerView({
   const duration = videoData?.duration || item.videoDetails?.duration || item.duration;
   const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
-  // Resolve and normalize stream URL:
-  // e.g. https://apipw.cc.cd/stream/{uuid}/video.mp4
+  // Resolve stream URL returned by /url1/get-video-url
   const rawStreamUrl =
     videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 
   const streamUrl = rawStreamUrl ? normalizeVideoUrl(rawStreamUrl) : undefined;
 
-  const isDirectMp4 = Boolean(
-    streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
-  );
+  const isDirectMp4 = Boolean(streamUrl && streamUrl.includes(".mp4"));
 
   const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("html5");
 
@@ -313,6 +289,8 @@ function LecturePlayerView({
   }, [playbackSpeed]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [streamFallbackAttempted, setStreamFallbackAttempted] = useState(false);
+  const [isUnplayable, setIsUnplayable] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   // Auto Sleep Timer states
   const [sleepTimerMinutes, setSleepTimerMinutes] = useState<number | "end_of_lecture" | null>(
@@ -326,7 +304,28 @@ function LecturePlayerView({
   // Reset fallback state when streamUrl changes
   useEffect(() => {
     setStreamFallbackAttempted(false);
+    setIsUnplayable(Boolean(streamUrl && /\.mpd(\?|#|$)/i.test(streamUrl)));
+    setCopiedUrl(false);
   }, [streamUrl]);
+
+  const handleCopyStreamUrl = async () => {
+    if (!streamUrl) return;
+    try {
+      await navigator.clipboard.writeText(streamUrl);
+      setCopiedUrl(true);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = streamUrl;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopiedUrl(true);
+    }
+    setTimeout(() => setCopiedUrl(false), 2000);
+  };
 
   // Multiple Quality Playback state
   const [qualityLevels, setQualityLevels] = useState<QualityOption[]>([]);
@@ -446,11 +445,17 @@ function LecturePlayerView({
       return;
     }
 
-    // Handle HLS stream (.m3u8 / .mpd) with adaptive bitrates & quality switcher
-    const hlsSource = streamUrl.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
+    // Handle DASH .mpd streams (not directly playable in native HTML5/Hls.js)
+    if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
+      setIsUnplayable(true);
+      return;
+    }
+
+    // Handle HLS stream (.m3u8) with adaptive bitrates & quality switcher
+    const hlsSource = streamUrl;
     const proxiedHls = hlsSource.startsWith("http") ? proxyStream(hlsSource) : hlsSource;
 
-    if (Hls.isSupported()) {
+    if (Hls.isSupported() && streamUrl.includes(".m3u8")) {
       const hls = new Hls({
         enableWorker: true,
         autoStartLoad: true,
@@ -494,6 +499,14 @@ function LecturePlayerView({
         }
       });
 
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          hls.destroy();
+          hlsRef.current = null;
+          setIsUnplayable(true);
+        }
+      });
+
       hls.loadSource(proxiedHls);
       hls.attachMedia(video);
 
@@ -501,7 +514,7 @@ function LecturePlayerView({
         hls.destroy();
         hlsRef.current = null;
       };
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+    } else if (streamUrl.includes(".m3u8") && video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = proxiedHls;
       video.load();
       video.playbackRate = playbackSpeedRef.current;
@@ -532,17 +545,21 @@ function LecturePlayerView({
 
   const handleStreamError = () => {
     const video = videoRef.current;
-    if (!video || streamFallbackAttempted) return;
-    const currentSrc = video.currentSrc || video.src;
-    if (currentSrc && currentSrc.includes("/stream/")) {
-      const fallbackSrc = proxyStream(currentSrc);
-      if (fallbackSrc && fallbackSrc !== currentSrc) {
-        setStreamFallbackAttempted(true);
-        video.src = fallbackSrc;
-        video.load();
-        video.play().catch(() => {});
+    if (!video) return;
+    if (!streamFallbackAttempted) {
+      const currentSrc = video.currentSrc || video.src;
+      if (currentSrc && currentSrc.includes("/stream/")) {
+        const fallbackSrc = proxyStream(currentSrc);
+        if (fallbackSrc && fallbackSrc !== currentSrc) {
+          setStreamFallbackAttempted(true);
+          video.src = fallbackSrc;
+          video.load();
+          video.play().catch(() => {});
+          return;
+        }
       }
     }
+    setIsUnplayable(true);
   };
 
   const handleSeek = (deltaSeconds: number) => {
@@ -656,8 +673,45 @@ function LecturePlayerView({
                   }}
                 />
 
+                {/* Unplayable Stream Fallback Overlay with Copy URL */}
+                {isUnplayable && streamUrl && (
+                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/95 p-5 text-center">
+                    <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20 text-amber-400">
+                      <AlertTriangle className="h-5 w-5" />
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-white">
+                      Unable to play in browser
+                    </h3>
+                    <p className="mt-1 max-w-md text-xs text-zinc-400">
+                      This video format cannot play directly in the browser player. Copy the stream
+                      URL below to open it in VLC, MX Player, or 1DM.
+                    </p>
+                    <div className="mt-3 flex w-full max-w-lg items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={streamUrl}
+                        onClick={(e) => e.currentTarget.select()}
+                        className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyStreamUrl}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                      >
+                        {copiedUrl ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedUrl ? "Copied!" : "Copy URL"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Prominent centered Play overlay button when paused & not in sleep mode */}
-                {!isPlaying && !isSleepModeTriggered && (
+                {!isPlaying && !isSleepModeTriggered && !isUnplayable && (
                   <button
                     type="button"
                     onClick={handleTogglePlay}
@@ -748,6 +802,18 @@ function LecturePlayerView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Copy Stream Link */}
+              {streamUrl && (
+                <button
+                  type="button"
+                  onClick={handleCopyStreamUrl}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted hover:text-primary transition cursor-pointer"
+                  title="Copy stream URL"
+                >
+                  {copiedUrl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedUrl ? "Copied!" : "Copy URL"}</span>
+                </button>
+              )}
               {/* Open Stream Link */}
               {streamUrl && (
                 <a

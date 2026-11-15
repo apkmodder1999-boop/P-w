@@ -797,11 +797,13 @@ body {
   padding: 0.35rem 0.75rem;
   font-size: 0.75rem;
   font-weight: 600;
+  font-family: inherit;
   color: var(--text-main);
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 6px;
   text-decoration: none;
+  cursor: pointer;
   transition: all 0.15s ease;
 }
 
@@ -809,6 +811,90 @@ body {
   background: var(--surface-3);
   color: var(--primary);
   border-color: var(--primary);
+}
+
+/* Unplayable URL Overlay */
+.video-unplayable-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(9, 13, 22, 0.94);
+  z-index: 5;
+}
+
+.unplayable-card {
+  width: 100%;
+  max-width: 520px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 1.15rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.unplayable-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--accent-gold);
+  font-weight: 800;
+  font-size: 1rem;
+  display: grid;
+  place-items: center;
+}
+
+.unplayable-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.unplayable-reason {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.unplayable-url-box {
+  width: 100%;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.2rem;
+}
+
+.unplayable-url-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-main);
+  padding: 0.5rem 0.65rem;
+  font-size: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  outline: none;
+}
+
+.unplayable-url-input:focus {
+  border-color: var(--primary);
+}
+
+.unplayable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
 }
 
 /* PDF Modal (Specific Mobile-Safe Box) */
