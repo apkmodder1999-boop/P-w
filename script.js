@@ -975,14 +975,29 @@ function buildStreamProxyUrl(targetUrl) {
   return `${STREAM_PROXY_BASE}${encodeURIComponent(targetUrl)}`;
 }
 
-function unwrapStreamProxyUrl(maybeProxy) {
-  if (!maybeProxy || !maybeProxy.includes("/api/stream-proxy?")) return maybeProxy;
-  try {
-    const u = new URL(maybeProxy, window.location.href);
-    return u.searchParams.get("url") || maybeProxy;
-  } catch {
-    return maybeProxy;
+function unwrapStreamProxyUrl(maybeProxy, baseDirUrl = "") {
+  if (!maybeProxy) return maybeProxy;
+  if (maybeProxy.includes("/api/stream-proxy?")) {
+    try {
+      const u = new URL(maybeProxy, window.location.href);
+      return u.searchParams.get("url") || maybeProxy;
+    } catch {
+      return maybeProxy;
+    }
   }
+  const proxyPrefix = "https://stream.lrnt1.workers.dev/api/";
+  if (baseDirUrl && maybeProxy.startsWith(proxyPrefix)) {
+    const rel = maybeProxy.slice(proxyPrefix.length);
+    if (!rel.startsWith("stream-proxy")) {
+      return `${baseDirUrl}${rel}`;
+    }
+  }
+  return maybeProxy;
+}
+
+function convertMpdToM3u8Url(url) {
+  if (!url) return "";
+  return url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 }
 
 function appendQueryToSegment(url, query) {
@@ -1016,9 +1031,20 @@ async function destroyActivePlayers() {
   }
 }
 
-function playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, fallbackCopyUrl, token) {
+function playHlsViaStreamProxy(
+  hlsUrl,
+  baseDirUrl,
+  queryString,
+  fallbackCopyUrl,
+  token,
+  onFallbackMpd = null,
+) {
   if (token !== state.mpdPlayToken) return;
   if (!window.Hls || !window.Hls.isSupported() || !el.mainVideoPlayer) {
+    if (typeof onFallbackMpd === "function") {
+      onFallbackMpd();
+      return;
+    }
     showUnplayableOverlay(
       fallbackCopyUrl || hlsUrl,
       "Your browser does not support HLS/MSE playback for this stream. Copy the URL below to play in VLC, MX Player, or 1DM.",
@@ -1027,14 +1053,20 @@ function playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, fallbackCopyUrl,
   }
 
   let fatalRetries = 0;
+  let fallbackTriggered = false;
   const hls = new window.Hls({
     enableSoftwareAES: true,
     capLevelToPlayerSize: false,
     autoStartLoad: true,
     xhrSetup(xhr, rawUrl) {
-      const unwrapped = unwrapStreamProxyUrl(rawUrl);
+      const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
       let finalUpstream = unwrapped;
-      if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+      if (unwrapped.includes("get-hls-key")) {
+        finalUpstream = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
+      } else if (
+        unwrapped.includes("enc.key") &&
+        (!baseDirUrl || !unwrapped.startsWith(baseDirUrl))
+      ) {
         finalUpstream = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
       } else if (queryString) {
         finalUpstream = appendQueryToSegment(unwrapped, queryString);
@@ -1073,13 +1105,16 @@ function playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, fallbackCopyUrl,
   });
 
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
-    if (token !== state.mpdPlayToken) return;
+    if (token !== state.mpdPlayToken || fallbackTriggered) return;
     if (data.fatal) {
       fatalRetries += 1;
       if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
         hls.startLoad();
       } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
         hls.recoverMediaError();
+      } else if (typeof onFallbackMpd === "function") {
+        fallbackTriggered = true;
+        onFallbackMpd();
       } else {
         if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
         showUnplayableOverlay(
@@ -1111,42 +1146,7 @@ async function playProxiedMpdStream(rawMpdUrl) {
     return;
   }
 
-  // 1. Inspect proxied MPD & probe companion hls/enc.key for AES-128 protected CloudFront streams
-  let kidHex = "";
-  let companionHlsReady = false;
-  try {
-    const mpdResp = await fetch(buildStreamProxyUrl(rawMpdUrl));
-    if (token !== state.mpdPlayToken) return;
-    if (mpdResp.ok) {
-      const xml = await mpdResp.text();
-      const m = xml.match(/cenc:default_KID="([^"]+)"/i);
-      if (m) kidHex = m[1].replace(/-/g, "").trim().toLowerCase();
-    }
-    if (kidHex && baseDirUrl) {
-      const keyResp = await fetch(
-        buildStreamProxyUrl(appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString)),
-      );
-      if (token !== state.mpdPlayToken) return;
-      if (keyResp.ok) {
-        const buf = await keyResp.arrayBuffer();
-        if (buf.byteLength === 16) {
-          companionHlsReady = true;
-        }
-      }
-    }
-  } catch {
-    // Continue to Shaka Player
-  }
-
-  if (token !== state.mpdPlayToken) return;
-
-  if (kidHex && companionHlsReady) {
-    const hlsUrl = appendQueryToSegment(`${baseDirUrl}master.m3u8`, queryString);
-    playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, rawMpdUrl, token);
-    return;
-  }
-
-  // 2. Play DASH .mpd directly via Shaka Player + stream-proxy request filter
+  // Play DASH .mpd directly via Shaka Player + stream-proxy request filter (fallback for .m3u8)
   if (window.shaka && window.shaka.Player && el.mainVideoPlayer) {
     try {
       if (window.shaka.polyfill) {
@@ -1162,9 +1162,14 @@ async function playProxiedMpdStream(rawMpdUrl) {
 
       player.getNetworkingEngine().registerRequestFilter((_type, request) => {
         request.uris = request.uris.map((rawU) => {
-          const unwrapped = unwrapStreamProxyUrl(rawU);
+          const unwrapped = unwrapStreamProxyUrl(rawU, baseDirUrl);
           let modified = unwrapped;
-          if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+          if (unwrapped.includes("get-hls-key")) {
+            modified = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
+          } else if (
+            unwrapped.includes("enc.key") &&
+            (!baseDirUrl || !unwrapped.startsWith(baseDirUrl))
+          ) {
             modified = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
           } else if (queryString) {
             modified = appendQueryToSegment(unwrapped, queryString);
@@ -1199,7 +1204,7 @@ async function playProxiedMpdStream(rawMpdUrl) {
       el.mainVideoPlayer.play().catch(() => {});
       return;
     } catch (shakaErr) {
-      console.warn("Shaka proxied MPD playback failed, trying HLS bridge fallback:", shakaErr);
+      console.warn("Shaka proxied MPD fallback failed:", shakaErr);
       if (token !== state.mpdPlayToken) return;
       if (state.shakaInstance) {
         try {
@@ -1212,23 +1217,17 @@ async function playProxiedMpdStream(rawMpdUrl) {
     }
   }
 
-  // 3. Last resort for MPD: try companion master.m3u8 via stream-proxy
-  if (baseDirUrl && window.Hls && window.Hls.isSupported()) {
-    const hlsUrl = appendQueryToSegment(`${baseDirUrl}master.m3u8`, queryString);
-    playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, rawMpdUrl, token);
-    return;
-  }
-
   if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
   showUnplayableOverlay(
     rawMpdUrl,
-    "Unable to play this .mpd stream in the browser. Copy the URL below to open it in VLC, MX Player, or 1DM.",
+    "Unable to play this stream in the browser. Copy the URL below to open it in VLC, MX Player, or 1DM.",
   );
 }
 
-// Video Player logic using /url1/get-video-url + proxied .mpd / HLS / MP4 player
+// Video Player logic using /url1/get-video-url: .m3u8 primary, .mpd fallback
 async function startStreamPlayback() {
   const streamUrl = state.activePlayback?.streamUrl;
+  const mpdFallbackUrl = state.activePlayback?.mpdFallbackUrl || "";
 
   hideUnplayableOverlay();
 
@@ -1237,17 +1236,27 @@ async function startStreamPlayback() {
 
   if (!streamUrl) return;
 
-  // Play .mpd streams via proxied Shaka / HLS Software AES-128 player
+  // If URL is still .mpd directly without .m3u8, convert to .m3u8 primary and keep .mpd as fallback
   if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
-    await playProxiedMpdStream(streamUrl);
+    const m3u8PrimaryUrl = convertMpdToM3u8Url(streamUrl);
+    if (state.activePlayback) {
+      state.activePlayback.mpdFallbackUrl = streamUrl;
+      state.activePlayback.streamUrl = m3u8PrimaryUrl;
+    }
+    if (el.playerOpenLinkBtn) {
+      el.playerOpenLinkBtn.href = m3u8PrimaryUrl;
+    }
+    await startStreamPlayback();
     return;
   }
 
   state.mpdPlayToken += 1;
+  const playToken = state.mpdPlayToken;
   await destroyActivePlayers();
+  if (playToken !== state.mpdPlayToken) return;
   if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
 
-  if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
+  if (streamUrl.includes(".m3u8")) {
     let queryString = "";
     let baseDirUrl = "";
     try {
@@ -1258,7 +1267,50 @@ async function startStreamPlayback() {
     } catch {
       // ignore URL parse error
     }
-    playHlsViaStreamProxy(streamUrl, baseDirUrl, queryString, streamUrl, state.mpdPlayToken);
+
+    const triggerMpdFallback = mpdFallbackUrl
+      ? () => {
+          console.warn("Primary .m3u8 playback failed, falling back to .mpd:", mpdFallbackUrl);
+          if (state.activePlayback) {
+            state.activePlayback.streamUrl = mpdFallbackUrl;
+            state.activePlayback.mpdFallbackUrl = "";
+          }
+          if (el.playerOpenLinkBtn) {
+            el.playerOpenLinkBtn.href = mpdFallbackUrl;
+          }
+          playProxiedMpdStream(mpdFallbackUrl);
+        }
+      : null;
+
+    if (window.Hls && window.Hls.isSupported()) {
+      if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "grid";
+      playHlsViaStreamProxy(
+        streamUrl,
+        baseDirUrl,
+        queryString,
+        streamUrl,
+        playToken,
+        triggerMpdFallback,
+      );
+      return;
+    }
+
+    if (el.mainVideoPlayer && el.mainVideoPlayer.canPlayType("application/vnd.apple.mpegurl")) {
+      el.mainVideoPlayer.src = buildStreamProxyUrl(streamUrl);
+      el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+      el.mainVideoPlayer.play().catch(() => {});
+      return;
+    }
+
+    if (triggerMpdFallback) {
+      triggerMpdFallback();
+      return;
+    }
+
+    showUnplayableOverlay(
+      streamUrl,
+      "Your browser does not support HLS playback. Copy the URL below to open it in VLC, MX Player, or 1DM.",
+    );
   } else if (el.mainVideoPlayer) {
     if (el.playerQualitySelect) {
       el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
@@ -1272,6 +1324,17 @@ async function startStreamPlayback() {
 if (el.mainVideoPlayer) {
   el.mainVideoPlayer.addEventListener("error", () => {
     if (state.activePlayback?.streamUrl && el.mainVideoPlayer.getAttribute("src")) {
+      const mpdFallbackUrl = state.activePlayback?.mpdFallbackUrl;
+      if (mpdFallbackUrl && /\.m3u8(\?|#|$)/i.test(state.activePlayback.streamUrl)) {
+        console.warn("Native .m3u8 playback failed, falling back to .mpd:", mpdFallbackUrl);
+        state.activePlayback.streamUrl = mpdFallbackUrl;
+        state.activePlayback.mpdFallbackUrl = "";
+        if (el.playerOpenLinkBtn) {
+          el.playerOpenLinkBtn.href = mpdFallbackUrl;
+        }
+        playProxiedMpdStream(mpdFallbackUrl);
+        return;
+      }
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
@@ -1373,12 +1436,16 @@ window.playVideoDirect = async function (
     return;
   }
 
+  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(streamUrl) ? streamUrl : "";
+  const primaryStreamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(streamUrl) : streamUrl;
+
   state.activePlayback = {
     batchId,
     lectureId,
     title,
     duration,
-    streamUrl,
+    streamUrl: primaryStreamUrl,
+    mpdFallbackUrl,
   };
 
   if (el.playerCopyUrlBtn) {
@@ -1387,7 +1454,7 @@ window.playVideoDirect = async function (
   }
 
   if (el.playerOpenLinkBtn) {
-    el.playerOpenLinkBtn.href = streamUrl;
+    el.playerOpenLinkBtn.href = primaryStreamUrl;
     el.playerOpenLinkBtn.style.display = "inline-flex";
   }
 

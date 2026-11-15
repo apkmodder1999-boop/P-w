@@ -1048,7 +1048,7 @@ export function getContentDuration(
   return videoData?.duration || item?.videoDetails?.duration || item?.duration;
 }
 
-const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
+export const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 
 /**
  * Fetches lecture streaming URL from apipw.cc.cd:

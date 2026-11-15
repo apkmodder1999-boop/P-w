@@ -33,6 +33,7 @@ import {
   proxyStream,
   resolvePlayback,
   extractVideoId,
+  toHls,
   youtubeId,
   type ContentItem,
   type VideoDetails,
@@ -270,11 +271,16 @@ function LecturePlayerView({
   const duration = videoData?.duration || item.videoDetails?.duration || item.duration;
   const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
-  // Resolve stream URL returned by /url1/get-video-url
+  // Resolve stream URL returned by /url1/get-video-url (.m3u8 primary, .mpd fallback)
   const rawStreamUrl =
     videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 
-  const streamUrl = rawStreamUrl ? normalizeVideoUrl(rawStreamUrl) : undefined;
+  const normalizedStreamUrl = rawStreamUrl ? normalizeVideoUrl(rawStreamUrl) : undefined;
+  const mpdFallbackUrl =
+    normalizedStreamUrl && /\.mpd(\?|#|$)/i.test(normalizedStreamUrl)
+      ? normalizedStreamUrl
+      : undefined;
+  const streamUrl = mpdFallbackUrl ? toHls(mpdFallbackUrl) : normalizedStreamUrl;
 
   const isDirectMp4 = Boolean(streamUrl && streamUrl.includes(".mp4"));
 
@@ -435,8 +441,7 @@ function LecturePlayerView({
       return;
     }
 
-    // Handle HLS / proxied .mpd streams via Hls.js Software AES-128 + stream-proxy
-    const isMpd = /\.mpd(\?|#|$)/i.test(streamUrl);
+    // Handle HLS (.m3u8 primary) with .mpd Shaka Player fallback
     let queryString = "";
     let baseDirUrl = "";
     try {
@@ -456,21 +461,94 @@ function LecturePlayerView({
     };
 
     const unwrapProxy = (maybeProxy: string) => {
-      if (!maybeProxy || !maybeProxy.includes("/api/stream-proxy?")) return maybeProxy;
+      if (!maybeProxy) return maybeProxy;
+      if (maybeProxy.includes("/api/stream-proxy?")) {
+        try {
+          return new URL(maybeProxy, window.location.href).searchParams.get("url") || maybeProxy;
+        } catch {
+          return maybeProxy;
+        }
+      }
+      const proxyPrefix = "https://stream.lrnt1.workers.dev/api/";
+      if (baseDirUrl && maybeProxy.startsWith(proxyPrefix)) {
+        const rel = maybeProxy.slice(proxyPrefix.length);
+        if (!rel.startsWith("stream-proxy")) {
+          return `${baseDirUrl}${rel}`;
+        }
+      }
+      return maybeProxy;
+    };
+
+    let activeShaka: { destroy: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const tryMpdFallback = async () => {
+      if (!mpdFallbackUrl || cancelled) {
+        setIsUnplayable(true);
+        return;
+      }
+      const win = window as unknown as {
+        shaka?: {
+          polyfill?: { installAll: () => void };
+          Player?: new () => {
+            attach: (el: HTMLVideoElement) => Promise<void>;
+            load: (uri: string) => Promise<void>;
+            destroy: () => Promise<void>;
+            getNetworkingEngine: () => {
+              registerRequestFilter: (
+                fn: (_type: unknown, req: { uris: string[] }) => void,
+              ) => void;
+            };
+          };
+        };
+      };
+      if (!win.shaka?.Player) {
+        setIsUnplayable(true);
+        return;
+      }
       try {
-        return new URL(maybeProxy, window.location.href).searchParams.get("url") || maybeProxy;
+        win.shaka.polyfill?.installAll();
+        const player = new win.shaka.Player();
+        activeShaka = player;
+        await player.attach(video);
+        if (cancelled) {
+          await player.destroy().catch(() => {});
+          return;
+        }
+        player.getNetworkingEngine().registerRequestFilter((_type, req) => {
+          req.uris = req.uris.map((rawU) => {
+            const unwrapped = unwrapProxy(rawU);
+            let modified = unwrapped;
+            if (unwrapped.includes("get-hls-key")) {
+              modified = appendQuery(`${baseDirUrl}hls/enc.key`);
+            } else if (
+              unwrapped.includes("enc.key") &&
+              (!baseDirUrl || !unwrapped.startsWith(baseDirUrl))
+            ) {
+              modified = appendQuery(`${baseDirUrl}hls/enc.key`);
+            } else if (queryString) {
+              modified = appendQuery(unwrapped);
+            }
+            return buildStreamProxyUrl(modified);
+          });
+        });
+        await player.load(buildStreamProxyUrl(mpdFallbackUrl));
+        if (!cancelled) {
+          video.playbackRate = playbackSpeedRef.current;
+          video.play().catch(() => {});
+        }
       } catch {
-        return maybeProxy;
+        if (!cancelled) {
+          setIsUnplayable(true);
+        }
       }
     };
 
-    const hlsSource = isMpd ? appendQuery(`${baseDirUrl}master.m3u8`) : streamUrl;
-    const proxiedHls =
-      isMpd || streamUrl.includes(".m3u8")
-        ? buildStreamProxyUrl(hlsSource)
-        : proxyStream(hlsSource);
+    const proxiedHls = streamUrl.includes(".m3u8")
+      ? buildStreamProxyUrl(streamUrl)
+      : proxyStream(streamUrl);
 
-    if (Hls.isSupported() && (isMpd || streamUrl.includes(".m3u8"))) {
+    if (Hls.isSupported() && streamUrl.includes(".m3u8")) {
       const hls = new Hls({
         enableWorker: true,
         enableSoftwareAES: true,
@@ -479,7 +557,12 @@ function LecturePlayerView({
         xhrSetup(xhr, rawUrl) {
           const unwrapped = unwrapProxy(rawUrl);
           let finalUpstream = unwrapped;
-          if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+          if (unwrapped.includes("get-hls-key")) {
+            finalUpstream = appendQuery(`${baseDirUrl}hls/enc.key`);
+          } else if (
+            unwrapped.includes("enc.key") &&
+            (!baseDirUrl || !unwrapped.startsWith(baseDirUrl))
+          ) {
             finalUpstream = appendQuery(`${baseDirUrl}hls/enc.key`);
           } else if (queryString) {
             finalUpstream = appendQuery(unwrapped);
@@ -531,7 +614,7 @@ function LecturePlayerView({
         if (data.fatal) {
           hls.destroy();
           hlsRef.current = null;
-          setIsUnplayable(true);
+          void tryMpdFallback();
         }
       });
 
@@ -539,8 +622,12 @@ function LecturePlayerView({
       hls.attachMedia(video);
 
       return () => {
+        cancelled = true;
         hls.destroy();
         hlsRef.current = null;
+        if (activeShaka) {
+          void activeShaka.destroy().catch(() => {});
+        }
       };
     } else if (streamUrl.includes(".m3u8") && video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = proxiedHls;
@@ -553,13 +640,21 @@ function LecturePlayerView({
         { label: "720p", height: 720, index: 720 },
         { label: "480p", height: 480, index: 480 },
       ]);
+    } else if (mpdFallbackUrl) {
+      void tryMpdFallback();
+      return () => {
+        cancelled = true;
+        if (activeShaka) {
+          void activeShaka.destroy().catch(() => {});
+        }
+      };
     } else {
       video.src = streamUrl;
       video.load();
       video.playbackRate = playbackSpeedRef.current;
       video.play().catch(() => {});
     }
-  }, [streamUrl, isDirectMp4]);
+  }, [streamUrl, mpdFallbackUrl, isDirectMp4]);
 
   const handleTogglePlay = () => {
     const video = videoRef.current;
