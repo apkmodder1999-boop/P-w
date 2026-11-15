@@ -75,11 +75,9 @@ const el = {
   unplayableReasonText: document.getElementById("unplayableReasonText"),
   unplayableUrlInput: document.getElementById("unplayableUrlInput"),
   copyUnplayableUrlBtn: document.getElementById("copyUnplayableUrlBtn"),
-  unplayableOpenLinkBtn: document.getElementById("unplayableOpenLinkBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
   playerCopyUrlBtn: document.getElementById("playerCopyUrlBtn"),
   playerCopyUrlLabel: document.getElementById("playerCopyUrlLabel"),
-  playerOpenLinkBtn: document.getElementById("playerOpenLinkBtn"),
   // PDF Modal
   pdfModal: document.getElementById("pdfModal"),
   pdfModalTopTitle: document.getElementById("pdfModalTopTitle"),
@@ -215,9 +213,6 @@ function showUnplayableOverlay(streamUrl, reason) {
   }
   if (el.unplayableUrlInput) {
     el.unplayableUrlInput.value = streamUrl || "";
-  }
-  if (el.unplayableOpenLinkBtn) {
-    el.unplayableOpenLinkBtn.href = streamUrl || "#";
   }
   if (el.copyUnplayableUrlBtn) {
     el.copyUnplayableUrlBtn.textContent = "Copy URL";
@@ -1394,9 +1389,6 @@ async function startStreamPlayback() {
       state.activePlayback.mpdFallbackUrl = streamUrl;
       state.activePlayback.streamUrl = m3u8PrimaryUrl;
     }
-    if (el.playerOpenLinkBtn) {
-      el.playerOpenLinkBtn.href = m3u8PrimaryUrl;
-    }
     await startStreamPlayback();
     return;
   }
@@ -1425,9 +1417,6 @@ async function startStreamPlayback() {
           if (state.activePlayback) {
             state.activePlayback.streamUrl = mpdFallbackUrl;
             state.activePlayback.mpdFallbackUrl = "";
-          }
-          if (el.playerOpenLinkBtn) {
-            el.playerOpenLinkBtn.href = mpdFallbackUrl;
           }
           playProxiedMpdStream(mpdFallbackUrl);
         }
@@ -1480,9 +1469,6 @@ if (el.mainVideoPlayer) {
         console.warn("Native .m3u8 playback failed, falling back to .mpd:", mpdFallbackUrl);
         state.activePlayback.streamUrl = mpdFallbackUrl;
         state.activePlayback.mpdFallbackUrl = "";
-        if (el.playerOpenLinkBtn) {
-          el.playerOpenLinkBtn.href = mpdFallbackUrl;
-        }
         playProxiedMpdStream(mpdFallbackUrl);
         return;
       }
@@ -1545,7 +1531,6 @@ window.playVideoDirect = async function (
 
   if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
   if (el.playerCopyUrlBtn) el.playerCopyUrlBtn.style.display = "none";
-  if (el.playerOpenLinkBtn) el.playerOpenLinkBtn.style.display = "none";
 
   if (el.playerDurationText) {
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
@@ -1602,11 +1587,6 @@ window.playVideoDirect = async function (
   if (el.playerCopyUrlBtn) {
     el.playerCopyUrlBtn.style.display = "inline-flex";
     if (el.playerCopyUrlLabel) el.playerCopyUrlLabel.textContent = "Copy URL";
-  }
-
-  if (el.playerOpenLinkBtn) {
-    el.playerOpenLinkBtn.href = primaryStreamUrl;
-    el.playerOpenLinkBtn.style.display = "inline-flex";
   }
 
   el.videoLoadingSpinner.style.display = "none";

@@ -18,7 +18,6 @@ import {
   Sparkles,
   Flame,
   X,
-  ExternalLink,
   Copy,
   AlertTriangle,
 } from "lucide-react";
@@ -899,19 +898,6 @@ function LecturePlayerView({
                   {copiedUrl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                   <span>{copiedUrl ? "Copied!" : "Copy URL"}</span>
                 </button>
-              )}
-              {/* Open Stream Link */}
-              {streamUrl && (
-                <a
-                  href={streamUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted hover:text-primary transition"
-                  title="Open stream URL directly in new tab"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  <span>Open Link</span>
-                </a>
               )}
               {/* Skip backward 10s */}
               <button
