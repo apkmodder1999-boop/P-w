@@ -19,7 +19,6 @@ const state = {
   hlsInstance: null,
   shakaInstance: null,
   mpdPlayToken: 0,
-  playerMode: "html5",
   currentSpeed: 1,
   activePlayback: null,
   // Pagination & Content State
@@ -51,9 +50,6 @@ const el = {
   videoModalTitle: document.getElementById("videoModalTitle"),
   closeVideoBtn: document.getElementById("closeVideoBtn"),
   mainVideoPlayer: document.getElementById("mainVideoPlayer"),
-  mainIframePlayer: document.getElementById("mainIframePlayer"),
-  html5ModeBtn: document.getElementById("html5ModeBtn"),
-  iframeModeBtn: document.getElementById("iframeModeBtn"),
   playerQualityContainer: document.getElementById("playerQualityContainer"),
   playerQualitySelect: document.getElementById("playerQualitySelect"),
   playerSpeedContainer: document.getElementById("playerSpeedContainer"),
@@ -63,7 +59,6 @@ const el = {
   unplayableUrlInput: document.getElementById("unplayableUrlInput"),
   copyUnplayableUrlBtn: document.getElementById("copyUnplayableUrlBtn"),
   unplayableOpenLinkBtn: document.getElementById("unplayableOpenLinkBtn"),
-  tryIframeFallbackBtn: document.getElementById("tryIframeFallbackBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
   playerCopyUrlBtn: document.getElementById("playerCopyUrlBtn"),
   playerCopyUrlLabel: document.getElementById("playerCopyUrlLabel"),
@@ -197,9 +192,6 @@ function showUnplayableOverlay(streamUrl, reason) {
   if (el.mainVideoPlayer) {
     el.mainVideoPlayer.pause();
     el.mainVideoPlayer.style.display = "none";
-  }
-  if (el.mainIframePlayer) {
-    el.mainIframePlayer.style.display = "none";
   }
   if (el.unplayableReasonText && reason) {
     el.unplayableReasonText.textContent = reason;
@@ -1234,88 +1226,52 @@ async function playProxiedMpdStream(rawMpdUrl) {
   );
 }
 
-// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using /url1/get-video-url + stream-proxy MPD player
-async function applyPlayerMode(mode) {
-  state.playerMode = mode;
-
-  if (el.html5ModeBtn) el.html5ModeBtn.classList.toggle("active", mode === "html5");
-  if (el.iframeModeBtn) el.iframeModeBtn.classList.toggle("active", mode === "iframe");
-
+// Video Player logic using /url1/get-video-url + proxied .mpd / HLS / MP4 player
+async function startStreamPlayback() {
   const streamUrl = state.activePlayback?.streamUrl;
-  const title = state.activePlayback?.title || "Lecture";
 
   hideUnplayableOverlay();
 
-  if (mode === "html5") {
-    if (el.mainIframePlayer) {
-      el.mainIframePlayer.style.display = "none";
-      el.mainIframePlayer.src = "about:blank";
+  if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
+  if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
+
+  if (!streamUrl) return;
+
+  // Play .mpd streams via proxied Shaka / HLS Software AES-128 player
+  if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
+    await playProxiedMpdStream(streamUrl);
+    return;
+  }
+
+  state.mpdPlayToken += 1;
+  await destroyActivePlayers();
+  if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
+
+  if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
+    let queryString = "";
+    let baseDirUrl = "";
+    try {
+      const parsed = new URL(streamUrl);
+      queryString = parsed.search;
+      const base = parsed.origin + parsed.pathname;
+      baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
+    } catch {
+      // ignore URL parse error
     }
-
-    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
-    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
-
-    if (!streamUrl) return;
-
-    // Play .mpd streams via proxied Shaka / HLS Software AES-128 player
-    if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
-      await playProxiedMpdStream(streamUrl);
-      return;
+    playHlsViaStreamProxy(streamUrl, baseDirUrl, queryString, streamUrl, state.mpdPlayToken);
+  } else if (el.mainVideoPlayer) {
+    if (el.playerQualitySelect) {
+      el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
     }
-
-    state.mpdPlayToken += 1;
-    await destroyActivePlayers();
-    if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
-
-    if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
-      let queryString = "";
-      let baseDirUrl = "";
-      try {
-        const parsed = new URL(streamUrl);
-        queryString = parsed.search;
-        const base = parsed.origin + parsed.pathname;
-        baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
-      } catch {
-        // ignore URL parse error
-      }
-      playHlsViaStreamProxy(streamUrl, baseDirUrl, queryString, streamUrl, state.mpdPlayToken);
-    } else if (el.mainVideoPlayer) {
-      if (el.playerQualitySelect) {
-        el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
-      }
-      el.mainVideoPlayer.src = streamUrl;
-      el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
-      el.mainVideoPlayer.play().catch(() => {});
-    }
-  } else {
-    state.mpdPlayToken += 1;
-    await destroyActivePlayers();
-    if (el.mainVideoPlayer) {
-      el.mainVideoPlayer.style.display = "none";
-    }
-
-    if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
-    if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "none";
-
-    if (el.mainIframePlayer) {
-      el.mainIframePlayer.title = title;
-      el.mainIframePlayer.src = streamUrl
-        ? /\.mpd(\?|#|$)/i.test(streamUrl)
-          ? buildStreamProxyUrl(streamUrl)
-          : streamUrl
-        : "about:blank";
-      el.mainIframePlayer.style.display = "block";
-    }
+    el.mainVideoPlayer.src = streamUrl;
+    el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+    el.mainVideoPlayer.play().catch(() => {});
   }
 }
 
 if (el.mainVideoPlayer) {
   el.mainVideoPlayer.addEventListener("error", () => {
-    if (
-      state.playerMode === "html5" &&
-      state.activePlayback?.streamUrl &&
-      el.mainVideoPlayer.getAttribute("src")
-    ) {
+    if (state.activePlayback?.streamUrl && el.mainVideoPlayer.getAttribute("src")) {
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
@@ -1353,12 +1309,6 @@ if (el.playerCopyUrlBtn) {
   });
 }
 
-if (el.tryIframeFallbackBtn) {
-  el.tryIframeFallbackBtn.addEventListener("click", () => {
-    applyPlayerMode("iframe");
-  });
-}
-
 window.playVideoDirect = async function (
   batchId,
   lectureId,
@@ -1379,7 +1329,6 @@ window.playVideoDirect = async function (
   el.videoModal.style.display = "flex";
   el.videoLoadingSpinner.style.display = "grid";
 
-  if (el.mainIframePlayer) el.mainIframePlayer.style.display = "none";
   if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
   if (el.playerCopyUrlBtn) el.playerCopyUrlBtn.style.display = "none";
   if (el.playerOpenLinkBtn) el.playerOpenLinkBtn.style.display = "none";
@@ -1444,16 +1393,8 @@ window.playVideoDirect = async function (
 
   el.videoLoadingSpinner.style.display = "none";
 
-  applyPlayerMode(state.playerMode || "html5");
+  startStreamPlayback();
 };
-
-// Mode switch click events
-if (el.html5ModeBtn) {
-  el.html5ModeBtn.addEventListener("click", () => applyPlayerMode("html5"));
-}
-if (el.iframeModeBtn) {
-  el.iframeModeBtn.addEventListener("click", () => applyPlayerMode("iframe"));
-}
 
 // Quality change event
 if (el.playerQualitySelect) {
@@ -1498,10 +1439,6 @@ el.closeVideoBtn.addEventListener("click", () => {
   destroyActivePlayers();
   if (el.mainVideoPlayer) {
     el.mainVideoPlayer.style.display = "none";
-  }
-  if (el.mainIframePlayer) {
-    el.mainIframePlayer.src = "about:blank";
-    el.mainIframePlayer.style.display = "none";
   }
   state.activePlayback = null;
 });

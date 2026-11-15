@@ -135,22 +135,6 @@
             oncontextmenu="return false;"
             style="display: none"
           ></video>
-          <iframe
-            id="mainIframePlayer"
-            allow="
-              accelerometer;
-              autoplay;
-              clipboard-write;
-              encrypted-media;
-              gyroscope;
-              picture-in-picture;
-              web-share;
-              fullscreen;
-            "
-            allowfullscreen=""
-            referrerpolicy="no-referrer-when-downgrade"
-            style="display: none"
-          ></iframe>
           <div id="videoLoadingSpinner" class="video-spinner" style="display: none">
             <div class="spinner"></div>
             <p>Loading lecture stream...</p>
@@ -185,19 +169,12 @@
                 >
                   Open Link
                 </a>
-                <button type="button" id="tryIframeFallbackBtn" class="toolbar-link-btn">
-                  Try iFrame Player
-                </button>
               </div>
             </div>
           </div>
         </div>
         <div class="player-toolbar">
           <div class="player-toolbar-left">
-            <div class="player-mode-switch">
-              <button type="button" id="html5ModeBtn" class="mode-btn active">HTML5 Video</button>
-              <button type="button" id="iframeModeBtn" class="mode-btn">iFrame Player</button>
-            </div>
             <span id="playerDurationText" class="player-duration-text"></span>
           </div>
           <div class="player-toolbar-right">

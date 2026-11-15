@@ -278,8 +278,6 @@ function LecturePlayerView({
 
   const isDirectMp4 = Boolean(streamUrl && streamUrl.includes(".mp4"));
 
-  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("html5");
-
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const playbackSpeedRef = useRef(1);
   useEffect(() => {
@@ -421,15 +419,6 @@ function LecturePlayerView({
 
   // Initialize playback via native HTML5 video or HLS.js with multi-quality detection
   useEffect(() => {
-    if (playerMode !== "html5") {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-      setIsPlaying(false);
-      return;
-    }
-
     const video = videoRef.current;
     if (!video || !streamUrl) return;
 
@@ -570,7 +559,7 @@ function LecturePlayerView({
       video.playbackRate = playbackSpeedRef.current;
       video.play().catch(() => {});
     }
-  }, [streamUrl, isDirectMp4, playerMode]);
+  }, [streamUrl, isDirectMp4]);
 
   const handleTogglePlay = () => {
     const video = videoRef.current;
@@ -668,165 +657,128 @@ function LecturePlayerView({
       ) : streamUrl ? (
         <div className="card-surface overflow-hidden p-2 sm:p-4 bg-surface border-primary/20">
           <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl group/player">
-            {playerMode === "iframe" ? (
-              <iframe
-                src={streamUrl}
-                title={title}
-                className="h-full w-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-                allowFullScreen
-                referrerPolicy="no-referrer-when-downgrade"
-              />
-            ) : (
-              <>
-                <video
-                  ref={videoRef}
-                  controls
-                  controlsList="nodownload"
-                  onContextMenu={(e) => e.preventDefault()}
-                  playsInline
-                  poster={thumb}
-                  className="h-full w-full object-contain cursor-pointer"
-                  onClick={handleTogglePlay}
-                  onError={handleStreamError}
-                  onPlay={(e) => {
-                    setIsPlaying(true);
-                    e.currentTarget.playbackRate = playbackSpeed;
-                  }}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => {
-                    setIsPlaying(false);
-                    // Trigger auto sleep if end-of-lecture mode was selected
-                    if (sleepTimerMinutes === "end_of_lecture") {
-                      setIsSleepModeTriggered(true);
-                      setSleepTimerMinutes(null);
-                    }
-                    // Award PW XP completion bonus
+            <>
+              <video
+                ref={videoRef}
+                controls
+                controlsList="nodownload"
+                onContextMenu={(e) => e.preventDefault()}
+                playsInline
+                poster={thumb}
+                className="h-full w-full object-contain cursor-pointer"
+                onClick={handleTogglePlay}
+                onError={handleStreamError}
+                onPlay={(e) => {
+                  setIsPlaying(true);
+                  e.currentTarget.playbackRate = playbackSpeed;
+                }}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => {
+                  setIsPlaying(false);
+                  // Trigger auto sleep if end-of-lecture mode was selected
+                  if (sleepTimerMinutes === "end_of_lecture") {
+                    setIsSleepModeTriggered(true);
+                    setSleepTimerMinutes(null);
+                  }
+                  // Award PW XP completion bonus
+                  recordLectureComplete(lectureId, title);
+                }}
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (v.duration && v.currentTime / v.duration > 0.88) {
                     recordLectureComplete(lectureId, title);
-                  }}
-                  onTimeUpdate={(e) => {
-                    const v = e.currentTarget;
-                    if (v.duration && v.currentTime / v.duration > 0.88) {
-                      recordLectureComplete(lectureId, title);
-                    }
-                  }}
-                />
+                  }
+                }}
+              />
 
-                {/* Unplayable Stream Fallback Overlay with Copy URL */}
-                {isUnplayable && streamUrl && (
-                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/95 p-5 text-center">
-                    <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20 text-amber-400">
-                      <AlertTriangle className="h-5 w-5" />
-                    </div>
-                    <h3 className="text-sm sm:text-base font-bold text-white">
-                      Unable to play in browser
-                    </h3>
-                    <p className="mt-1 max-w-md text-xs text-zinc-400">
-                      This video format cannot play directly in the browser player. Copy the stream
-                      URL below to open it in VLC, MX Player, or 1DM.
-                    </p>
-                    <div className="mt-3 flex w-full max-w-lg items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        value={streamUrl}
-                        onClick={(e) => e.currentTarget.select()}
-                        className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleCopyStreamUrl}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
-                      >
-                        {copiedUrl ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{copiedUrl ? "Copied!" : "Copy URL"}</span>
-                      </button>
-                    </div>
+              {/* Unplayable Stream Fallback Overlay with Copy URL */}
+              {isUnplayable && streamUrl && (
+                <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/95 p-5 text-center">
+                  <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20 text-amber-400">
+                    <AlertTriangle className="h-5 w-5" />
                   </div>
-                )}
-
-                {/* Prominent centered Play overlay button when paused & not in sleep mode */}
-                {!isPlaying && !isSleepModeTriggered && !isUnplayable && (
-                  <button
-                    type="button"
-                    onClick={handleTogglePlay}
-                    className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
-                    title="Play video"
-                    aria-label="Play video"
-                  >
-                    <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
-                  </button>
-                )}
-
-                {/* Auto Sleep Mode Dimmed Screen Overlay */}
-                {isSleepModeTriggered && (
-                  <div
-                    onClick={wakeUpAndResume}
-                    className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/95 p-6 text-center backdrop-blur-md animate-in fade-in duration-300 cursor-pointer"
-                  >
-                    <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 ring-2 ring-indigo-500/30">
-                      <Moon className="h-8 w-8 fill-current animate-pulse" />
-                    </div>
-                    <h3 className="text-base sm:text-lg font-bold text-white">
-                      Auto Sleep Activated
-                    </h3>
-                    <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-400">
-                      Video paused automatically so you can rest. Tap anywhere to wake up and resume
-                      studying.
-                    </p>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    Unable to play in browser
+                  </h3>
+                  <p className="mt-1 max-w-md text-xs text-zinc-400">
+                    This video format cannot play directly in the browser player. Copy the stream
+                    URL below to open it in VLC, MX Player, or 1DM.
+                  </p>
+                  <div className="mt-3 flex w-full max-w-lg items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={streamUrl}
+                      onClick={(e) => e.currentTarget.select()}
+                      className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200 outline-none"
+                    />
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        wakeUpAndResume();
-                      }}
-                      className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-xl transition hover:scale-105 active:scale-95 cursor-pointer"
+                      onClick={handleCopyStreamUrl}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
                     >
-                      <Play className="h-4 w-4 fill-current" />
-                      <span>Wake Up & Resume</span>
+                      {copiedUrl ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedUrl ? "Copied!" : "Copy URL"}</span>
                     </button>
                   </div>
-                )}
-              </>
-            )}
+                </div>
+              )}
+
+              {/* Prominent centered Play overlay button when paused & not in sleep mode */}
+              {!isPlaying && !isSleepModeTriggered && !isUnplayable && (
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  className="absolute inset-0 m-auto flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 text-primary-foreground shadow-2xl transition hover:scale-110 hover:bg-primary z-20 cursor-pointer"
+                  title="Play video"
+                  aria-label="Play video"
+                >
+                  <Play className="h-8 w-8 sm:h-10 sm:w-10 translate-x-0.5 fill-current" />
+                </button>
+              )}
+
+              {/* Auto Sleep Mode Dimmed Screen Overlay */}
+              {isSleepModeTriggered && (
+                <div
+                  onClick={wakeUpAndResume}
+                  className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/95 p-6 text-center backdrop-blur-md animate-in fade-in duration-300 cursor-pointer"
+                >
+                  <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 ring-2 ring-indigo-500/30">
+                    <Moon className="h-8 w-8 fill-current animate-pulse" />
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-white">
+                    Auto Sleep Activated
+                  </h3>
+                  <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-400">
+                    Video paused automatically so you can rest. Tap anywhere to wake up and resume
+                    studying.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      wakeUpAndResume();
+                    }}
+                    className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-xl transition hover:scale-105 active:scale-95 cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Wake Up & Resume</span>
+                  </button>
+                </div>
+              )}
+            </>
           </div>
 
           {/* Quick Controls, Speed, Auto Sleep & Quality Toolbar */}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              {/* Player Mode Switch */}
-              <div className="flex items-center gap-1 p-0.5 bg-muted rounded-lg border border-border">
-                <button
-                  type="button"
-                  onClick={() => setPlayerMode("iframe")}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                    playerMode === "iframe"
-                      ? "bg-primary text-primary-foreground shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  iFrame Player
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlayerMode("html5")}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                    playerMode === "html5"
-                      ? "bg-primary text-primary-foreground shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  HTML5 Video
-                </button>
-              </div>
-
               {duration && (
                 <span className="text-muted-foreground font-medium text-[11px]">
-                  · Duration: {duration}
+                  Duration: {duration}
                 </span>
               )}
 
@@ -866,52 +818,47 @@ function LecturePlayerView({
                   <span>Open Link</span>
                 </a>
               )}
-              {/* HTML5-only Skip & Speed Controls */}
-              {playerMode === "html5" && (
-                <>
-                  {/* Skip backward 10s */}
-                  <button
-                    type="button"
-                    onClick={() => handleSeek(-10)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
-                    title="Rewind 10 seconds"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>10s</span>
-                  </button>
+              {/* Skip backward 10s */}
+              <button
+                type="button"
+                onClick={() => handleSeek(-10)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                title="Rewind 10 seconds"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>10s</span>
+              </button>
 
-                  {/* Skip forward 10s */}
-                  <button
-                    type="button"
-                    onClick={() => handleSeek(10)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
-                    title="Forward 10 seconds"
-                  >
-                    <RotateCw className="h-3 w-3" />
-                    <span>10s</span>
-                  </button>
+              {/* Skip forward 10s */}
+              <button
+                type="button"
+                onClick={() => handleSeek(10)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                title="Forward 10 seconds"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>10s</span>
+              </button>
 
-                  {/* Speed controls */}
-                  <span className="text-muted-foreground text-[11px] ml-1">Speed:</span>
-                  {[0.75, 1, 1.25, 1.5, 2].map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => {
-                        setPlaybackSpeed(s);
-                        if (videoRef.current) videoRef.current.playbackRate = s;
-                      }}
-                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
-                        playbackSpeed === s
-                          ? "bg-primary text-primary-foreground font-semibold"
-                          : "bg-surface-2 text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {s}x
-                    </button>
-                  ))}
-                </>
-              )}
+              {/* Speed controls */}
+              <span className="text-muted-foreground text-[11px] ml-1">Speed:</span>
+              {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setPlaybackSpeed(s);
+                    if (videoRef.current) videoRef.current.playbackRate = s;
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+                    playbackSpeed === s
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "bg-surface-2 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {s}x
+                </button>
+              ))}
 
               {/* Auto Sleep Timer Button & Dropdown */}
               <div className="relative ml-1" ref={sleepMenuRef}>
@@ -1024,55 +971,53 @@ function LecturePlayerView({
                 )}
               </div>
 
-              {/* Multiple Quality Playback Selector (HTML5 only) */}
-              {playerMode === "html5" && (
-                <div className="relative ml-1" ref={qualityMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => setIsQualityOpen((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
-                    title="Select playback quality"
-                  >
-                    <SlidersHorizontal className="h-3 w-3 text-primary" />
-                    <span>Quality: {activeQualityLabel}</span>
-                  </button>
+              {/* Multiple Quality Playback Selector */}
+              <div className="relative ml-1" ref={qualityMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsQualityOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
+                  title="Select playback quality"
+                >
+                  <SlidersHorizontal className="h-3 w-3 text-primary" />
+                  <span>Quality: {activeQualityLabel}</span>
+                </button>
 
-                  {isQualityOpen && (
-                    <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
-                        Stream Quality
-                      </div>
-                      {(qualityLevels.length > 0
-                        ? qualityLevels
-                        : [
-                            { label: "Auto (Adaptive)", height: 9999, index: -1 },
-                            { label: "1080p FHD", height: 1080, index: 1080 },
-                            { label: "720p HD", height: 720, index: 720 },
-                            { label: "480p SD", height: 480, index: 480 },
-                            { label: "360p Data Saver", height: 360, index: 360 },
-                          ]
-                      ).map((q) => {
-                        const isSelected = currentQualityIndex === q.index;
-                        return (
-                          <button
-                            key={`${q.label}-${q.index}`}
-                            type="button"
-                            onClick={() => handleQualityChange(q)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                              isSelected
-                                ? "bg-primary text-primary-foreground font-semibold"
-                                : "text-foreground hover:bg-surface-2"
-                            }`}
-                          >
-                            <span>{q.label}</span>
-                            {isSelected && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                        );
-                      })}
+                {isQualityOpen && (
+                  <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
+                      Stream Quality
                     </div>
-                  )}
-                </div>
-              )}
+                    {(qualityLevels.length > 0
+                      ? qualityLevels
+                      : [
+                          { label: "Auto (Adaptive)", height: 9999, index: -1 },
+                          { label: "1080p FHD", height: 1080, index: 1080 },
+                          { label: "720p HD", height: 720, index: 720 },
+                          { label: "480p SD", height: 480, index: 480 },
+                          { label: "360p Data Saver", height: 360, index: 360 },
+                        ]
+                    ).map((q) => {
+                      const isSelected = currentQualityIndex === q.index;
+                      return (
+                        <button
+                          key={`${q.label}-${q.index}`}
+                          type="button"
+                          onClick={() => handleQualityChange(q)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                            isSelected
+                              ? "bg-primary text-primary-foreground font-semibold"
+                              : "text-foreground hover:bg-surface-2"
+                          }`}
+                        >
+                          <span>{q.label}</span>
+                          {isSelected && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
