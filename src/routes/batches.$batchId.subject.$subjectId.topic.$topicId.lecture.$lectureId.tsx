@@ -29,6 +29,7 @@ import {
   itemAttachments,
   normalizeVideoUrl,
   buildPimaxerStreamUrl,
+  buildStreamProxyUrl,
   proxyStream,
   resolvePlayback,
   extractVideoId,
@@ -304,7 +305,7 @@ function LecturePlayerView({
   // Reset fallback state when streamUrl changes
   useEffect(() => {
     setStreamFallbackAttempted(false);
-    setIsUnplayable(Boolean(streamUrl && /\.mpd(\?|#|$)/i.test(streamUrl)));
+    setIsUnplayable(false);
     setCopiedUrl(false);
   }, [streamUrl]);
 
@@ -445,21 +446,60 @@ function LecturePlayerView({
       return;
     }
 
-    // Handle DASH .mpd streams (not directly playable in native HTML5/Hls.js)
-    if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
-      setIsUnplayable(true);
-      return;
+    // Handle HLS / proxied .mpd streams via Hls.js Software AES-128 + stream-proxy
+    const isMpd = /\.mpd(\?|#|$)/i.test(streamUrl);
+    let queryString = "";
+    let baseDirUrl = "";
+    try {
+      const parsed = new URL(streamUrl);
+      queryString = parsed.search;
+      const base = parsed.origin + parsed.pathname;
+      baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
+    } catch {
+      // ignore
     }
 
-    // Handle HLS stream (.m3u8) with adaptive bitrates & quality switcher
-    const hlsSource = streamUrl;
-    const proxiedHls = hlsSource.startsWith("http") ? proxyStream(hlsSource) : hlsSource;
+    const appendQuery = (u: string) => {
+      if (!u || !queryString) return u;
+      const clean = queryString.startsWith("?") ? queryString.slice(1) : queryString;
+      if (!clean || u.includes("Signature=") || u.includes(clean)) return u;
+      return `${u}${u.includes("?") ? "&" : "?"}${clean}`;
+    };
 
-    if (Hls.isSupported() && streamUrl.includes(".m3u8")) {
+    const unwrapProxy = (maybeProxy: string) => {
+      if (!maybeProxy || !maybeProxy.includes("/api/stream-proxy?")) return maybeProxy;
+      try {
+        return new URL(maybeProxy, window.location.href).searchParams.get("url") || maybeProxy;
+      } catch {
+        return maybeProxy;
+      }
+    };
+
+    const hlsSource = isMpd ? appendQuery(`${baseDirUrl}master.m3u8`) : streamUrl;
+    const proxiedHls =
+      isMpd || streamUrl.includes(".m3u8")
+        ? buildStreamProxyUrl(hlsSource)
+        : proxyStream(hlsSource);
+
+    if (Hls.isSupported() && (isMpd || streamUrl.includes(".m3u8"))) {
       const hls = new Hls({
         enableWorker: true,
+        enableSoftwareAES: true,
         autoStartLoad: true,
         capLevelToPlayerSize: false,
+        xhrSetup(xhr, rawUrl) {
+          const unwrapped = unwrapProxy(rawUrl);
+          let finalUpstream = unwrapped;
+          if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+            finalUpstream = appendQuery(`${baseDirUrl}hls/enc.key`);
+          } else if (queryString) {
+            finalUpstream = appendQuery(unwrapped);
+          }
+          const transportUrl = buildStreamProxyUrl(finalUpstream);
+          if (transportUrl !== rawUrl) {
+            xhr.open("GET", transportUrl, true);
+          }
+        },
       });
       hlsRef.current = hls;
 
@@ -472,7 +512,6 @@ function LecturePlayerView({
             height: lvl.height || 0,
             index,
           }));
-          // Sort descending by height
           const sorted = [...detected].sort((a, b) => b.height - a.height);
           setQualityLevels([{ label: "Auto", height: 9999, index: -1 }, ...sorted]);
           setActiveQualityLabel("Auto");

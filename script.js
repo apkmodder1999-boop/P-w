@@ -5,6 +5,7 @@
 
 const API_BASE = "https://apipw.cc.cd";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
+const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
 const BATCH_PAGE_SIZE = 60;
 
 // App State
@@ -16,6 +17,8 @@ const state = {
   currentTab: "videos",
   activePdf: null,
   hlsInstance: null,
+  shakaInstance: null,
+  mpdPlayToken: 0,
   playerMode: "html5",
   currentSpeed: 1,
   activePlayback: null,
@@ -974,8 +977,265 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using /url1/get-video-url endpoint
-function applyPlayerMode(mode) {
+function buildStreamProxyUrl(targetUrl) {
+  if (!targetUrl) return "";
+  if (targetUrl.includes("/api/stream-proxy?url=")) return targetUrl;
+  return `${STREAM_PROXY_BASE}${encodeURIComponent(targetUrl)}`;
+}
+
+function unwrapStreamProxyUrl(maybeProxy) {
+  if (!maybeProxy || !maybeProxy.includes("/api/stream-proxy?")) return maybeProxy;
+  try {
+    const u = new URL(maybeProxy, window.location.href);
+    return u.searchParams.get("url") || maybeProxy;
+  } catch {
+    return maybeProxy;
+  }
+}
+
+function appendQueryToSegment(url, query) {
+  if (!url || !query) return url;
+  const clean = query.startsWith("?") ? query.slice(1) : query;
+  if (!clean || url.includes("Signature=") || url.includes(clean)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}${clean}`;
+}
+
+async function destroyActivePlayers() {
+  if (state.hlsInstance) {
+    try {
+      state.hlsInstance.destroy();
+    } catch {
+      // ignore
+    }
+    state.hlsInstance = null;
+  }
+  if (state.shakaInstance) {
+    try {
+      await state.shakaInstance.destroy();
+    } catch {
+      // ignore
+    }
+    state.shakaInstance = null;
+  }
+  if (el.mainVideoPlayer) {
+    el.mainVideoPlayer.pause();
+    el.mainVideoPlayer.removeAttribute("src");
+    el.mainVideoPlayer.load();
+  }
+}
+
+function playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, fallbackCopyUrl, token) {
+  if (token !== state.mpdPlayToken) return;
+  if (!window.Hls || !window.Hls.isSupported() || !el.mainVideoPlayer) {
+    showUnplayableOverlay(
+      fallbackCopyUrl || hlsUrl,
+      "Your browser does not support HLS/MSE playback for this stream. Copy the URL below to play in VLC, MX Player, or 1DM.",
+    );
+    return;
+  }
+
+  let fatalRetries = 0;
+  const hls = new window.Hls({
+    enableSoftwareAES: true,
+    capLevelToPlayerSize: false,
+    autoStartLoad: true,
+    xhrSetup(xhr, rawUrl) {
+      const unwrapped = unwrapStreamProxyUrl(rawUrl);
+      let finalUpstream = unwrapped;
+      if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+        finalUpstream = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
+      } else if (queryString) {
+        finalUpstream = appendQueryToSegment(unwrapped, queryString);
+      }
+      const transportUrl = buildStreamProxyUrl(finalUpstream);
+      if (transportUrl !== rawUrl) {
+        xhr.open("GET", transportUrl, true);
+      }
+    },
+  });
+
+  state.hlsInstance = hls;
+  el.mainVideoPlayer.style.display = "block";
+  hls.loadSource(buildStreamProxyUrl(hlsUrl));
+  hls.attachMedia(el.mainVideoPlayer);
+
+  hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
+    if (token !== state.mpdPlayToken) return;
+    if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+    if (el.playerQualitySelect) {
+      el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
+      if (data.levels && data.levels.length > 0) {
+        data.levels.forEach((lvl, idx) => {
+          const label = lvl.height ? `${lvl.height}p` : `${Math.round(lvl.bitrate / 1000)}k`;
+          const opt = document.createElement("option");
+          opt.value = idx;
+          opt.textContent = label;
+          el.playerQualitySelect.appendChild(opt);
+        });
+      }
+    }
+    if (el.mainVideoPlayer) {
+      el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+      el.mainVideoPlayer.play().catch(() => {});
+    }
+  });
+
+  hls.on(window.Hls.Events.ERROR, (_event, data) => {
+    if (token !== state.mpdPlayToken) return;
+    if (data.fatal) {
+      fatalRetries += 1;
+      if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        hls.startLoad();
+      } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+        hls.recoverMediaError();
+      } else {
+        if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+        showUnplayableOverlay(
+          fallbackCopyUrl || hlsUrl,
+          "Unable to play this proxied stream in the browser. Copy the URL below to open it in VLC, MX Player, or 1DM.",
+        );
+      }
+    }
+  });
+}
+
+async function playProxiedMpdStream(rawMpdUrl) {
+  const token = ++state.mpdPlayToken;
+  await destroyActivePlayers();
+  if (token !== state.mpdPlayToken) return;
+
+  if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "grid";
+
+  let queryString = "";
+  let baseDirUrl = "";
+  try {
+    const parsed = new URL(rawMpdUrl);
+    queryString = parsed.search;
+    const base = parsed.origin + parsed.pathname;
+    baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
+  } catch {
+    if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+    showUnplayableOverlay(rawMpdUrl, "Invalid stream URL format. Copy the URL below.");
+    return;
+  }
+
+  // 1. Inspect proxied MPD & probe companion hls/enc.key for AES-128 protected CloudFront streams
+  let kidHex = "";
+  let companionHlsReady = false;
+  try {
+    const mpdResp = await fetch(buildStreamProxyUrl(rawMpdUrl));
+    if (token !== state.mpdPlayToken) return;
+    if (mpdResp.ok) {
+      const xml = await mpdResp.text();
+      const m = xml.match(/cenc:default_KID="([^"]+)"/i);
+      if (m) kidHex = m[1].replace(/-/g, "").trim().toLowerCase();
+    }
+    if (kidHex && baseDirUrl) {
+      const keyResp = await fetch(
+        buildStreamProxyUrl(appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString)),
+      );
+      if (token !== state.mpdPlayToken) return;
+      if (keyResp.ok) {
+        const buf = await keyResp.arrayBuffer();
+        if (buf.byteLength === 16) {
+          companionHlsReady = true;
+        }
+      }
+    }
+  } catch {
+    // Continue to Shaka Player
+  }
+
+  if (token !== state.mpdPlayToken) return;
+
+  if (kidHex && companionHlsReady) {
+    const hlsUrl = appendQueryToSegment(`${baseDirUrl}master.m3u8`, queryString);
+    playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, rawMpdUrl, token);
+    return;
+  }
+
+  // 2. Play DASH .mpd directly via Shaka Player + stream-proxy request filter
+  if (window.shaka && window.shaka.Player && el.mainVideoPlayer) {
+    try {
+      if (window.shaka.polyfill) {
+        window.shaka.polyfill.installAll();
+      }
+      const player = new window.shaka.Player();
+      state.shakaInstance = player;
+      await player.attach(el.mainVideoPlayer);
+      if (token !== state.mpdPlayToken) {
+        await player.destroy().catch(() => {});
+        return;
+      }
+
+      player.getNetworkingEngine().registerRequestFilter((_type, request) => {
+        request.uris = request.uris.map((rawU) => {
+          const unwrapped = unwrapStreamProxyUrl(rawU);
+          let modified = unwrapped;
+          if (unwrapped.includes("get-hls-key") || unwrapped.includes("enc.key")) {
+            modified = appendQueryToSegment(`${baseDirUrl}hls/enc.key`, queryString);
+          } else if (queryString) {
+            modified = appendQueryToSegment(unwrapped, queryString);
+          }
+          return buildStreamProxyUrl(modified);
+        });
+      });
+
+      el.mainVideoPlayer.style.display = "block";
+      await player.load(buildStreamProxyUrl(rawMpdUrl));
+      if (token !== state.mpdPlayToken) return;
+
+      if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+      if (el.playerQualitySelect) {
+        el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
+        const seenHeights = new Set();
+        player
+          .getVariantTracks()
+          .filter((t) => t.height)
+          .sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
+          .forEach((t) => {
+            if (seenHeights.has(t.height)) return;
+            seenHeights.add(t.height);
+            const opt = document.createElement("option");
+            opt.value = String(t.height);
+            opt.textContent = `${t.height}p`;
+            el.playerQualitySelect.appendChild(opt);
+          });
+      }
+
+      el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+      el.mainVideoPlayer.play().catch(() => {});
+      return;
+    } catch (shakaErr) {
+      console.warn("Shaka proxied MPD playback failed, trying HLS bridge fallback:", shakaErr);
+      if (token !== state.mpdPlayToken) return;
+      if (state.shakaInstance) {
+        try {
+          await state.shakaInstance.destroy();
+        } catch {
+          // ignore
+        }
+        state.shakaInstance = null;
+      }
+    }
+  }
+
+  // 3. Last resort for MPD: try companion master.m3u8 via stream-proxy
+  if (baseDirUrl && window.Hls && window.Hls.isSupported()) {
+    const hlsUrl = appendQueryToSegment(`${baseDirUrl}master.m3u8`, queryString);
+    playHlsViaStreamProxy(hlsUrl, baseDirUrl, queryString, rawMpdUrl, token);
+    return;
+  }
+
+  if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+  showUnplayableOverlay(
+    rawMpdUrl,
+    "Unable to play this .mpd stream in the browser. Copy the URL below to open it in VLC, MX Player, or 1DM.",
+  );
+}
+
+// Video Player logic: Dual Mode (HTML5 Video + iFrame Player) using /url1/get-video-url + stream-proxy MPD player
+async function applyPlayerMode(mode) {
   state.playerMode = mode;
 
   if (el.html5ModeBtn) el.html5ModeBtn.classList.toggle("active", mode === "html5");
@@ -997,66 +1257,28 @@ function applyPlayerMode(mode) {
 
     if (!streamUrl) return;
 
-    // Native HTML5 / Hls.js cannot play DASH .mpd streams directly; offer Copy URL immediately
+    // Play .mpd streams via proxied Shaka / HLS Software AES-128 player
     if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
-      showUnplayableOverlay(
-        streamUrl,
-        "This lecture uses a DASH (.mpd) stream which cannot play directly in the HTML5 player. Copy the URL below to play it in VLC, MX Player, or 1DM.",
-      );
+      await playProxiedMpdStream(streamUrl);
       return;
     }
 
+    state.mpdPlayToken += 1;
+    await destroyActivePlayers();
     if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
 
-    if (state.hlsInstance) {
-      state.hlsInstance.destroy();
-      state.hlsInstance = null;
-    }
-
     if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
-      let fatalRetries = 0;
-      const hls = new window.Hls({
-        capLevelToPlayerSize: false,
-        autoStartLoad: true,
-      });
-      state.hlsInstance = hls;
-      hls.loadSource(streamUrl);
-      hls.attachMedia(el.mainVideoPlayer);
-
-      hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        if (el.playerQualitySelect) {
-          el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
-          if (data.levels && data.levels.length > 0) {
-            data.levels.forEach((lvl, idx) => {
-              const label = lvl.height ? `${lvl.height}p` : `${Math.round(lvl.bitrate / 1000)}k`;
-              const opt = document.createElement("option");
-              opt.value = idx;
-              opt.textContent = label;
-              el.playerQualitySelect.appendChild(opt);
-            });
-          }
-        }
-        if (el.mainVideoPlayer) {
-          el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
-          el.mainVideoPlayer.play().catch(() => {});
-        }
-      });
-
-      hls.on(window.Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          fatalRetries += 1;
-          if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-            hls.startLoad();
-          } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
-            showUnplayableOverlay(
-              streamUrl,
-              "Unable to play this HLS stream in the browser. Copy the URL below to open it in an external player.",
-            );
-          }
-        }
-      });
+      let queryString = "";
+      let baseDirUrl = "";
+      try {
+        const parsed = new URL(streamUrl);
+        queryString = parsed.search;
+        const base = parsed.origin + parsed.pathname;
+        baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
+      } catch {
+        // ignore URL parse error
+      }
+      playHlsViaStreamProxy(streamUrl, baseDirUrl, queryString, streamUrl, state.mpdPlayToken);
     } else if (el.mainVideoPlayer) {
       if (el.playerQualitySelect) {
         el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
@@ -1066,14 +1288,9 @@ function applyPlayerMode(mode) {
       el.mainVideoPlayer.play().catch(() => {});
     }
   } else {
-    if (state.hlsInstance) {
-      state.hlsInstance.destroy();
-      state.hlsInstance = null;
-    }
+    state.mpdPlayToken += 1;
+    await destroyActivePlayers();
     if (el.mainVideoPlayer) {
-      el.mainVideoPlayer.pause();
-      el.mainVideoPlayer.removeAttribute("src");
-      el.mainVideoPlayer.load();
       el.mainVideoPlayer.style.display = "none";
     }
 
@@ -1082,7 +1299,11 @@ function applyPlayerMode(mode) {
 
     if (el.mainIframePlayer) {
       el.mainIframePlayer.title = title;
-      el.mainIframePlayer.src = streamUrl || "about:blank";
+      el.mainIframePlayer.src = streamUrl
+        ? /\.mpd(\?|#|$)/i.test(streamUrl)
+          ? buildStreamProxyUrl(streamUrl)
+          : streamUrl
+        : "about:blank";
       el.mainIframePlayer.style.display = "block";
     }
   }
@@ -1090,7 +1311,12 @@ function applyPlayerMode(mode) {
 
 if (el.mainVideoPlayer) {
   el.mainVideoPlayer.addEventListener("error", () => {
-    if (state.playerMode === "html5" && state.activePlayback?.streamUrl) {
+    if (
+      state.playerMode === "html5" &&
+      state.activePlayback?.streamUrl &&
+      el.mainVideoPlayer.getAttribute("src")
+    ) {
+      if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
         "This video URL could not be played in the browser player. Copy the URL below to open it in an external player.",
@@ -1232,9 +1458,22 @@ if (el.iframeModeBtn) {
 // Quality change event
 if (el.playerQualitySelect) {
   el.playerQualitySelect.addEventListener("change", (e) => {
-    const levelIdx = parseInt(e.target.value, 10);
+    const val = parseInt(e.target.value, 10);
     if (state.hlsInstance) {
-      state.hlsInstance.currentLevel = levelIdx;
+      state.hlsInstance.currentLevel = val;
+    } else if (state.shakaInstance) {
+      if (val === -1) {
+        state.shakaInstance.configure({ abr: { enabled: true } });
+      } else {
+        const candidates = state.shakaInstance
+          .getVariantTracks()
+          .filter((t) => t.height === val)
+          .sort((a, b) => b.bandwidth - a.bandwidth);
+        if (candidates[0]) {
+          state.shakaInstance.configure({ abr: { enabled: false } });
+          state.shakaInstance.selectVariantTrack(candidates[0], true);
+        }
+      }
     }
   });
 }
@@ -1253,16 +1492,11 @@ document.querySelectorAll(".speed-btn").forEach((btn) => {
 });
 
 el.closeVideoBtn.addEventListener("click", () => {
+  state.mpdPlayToken += 1;
   el.videoModal.style.display = "none";
   hideUnplayableOverlay();
-  if (state.hlsInstance) {
-    state.hlsInstance.destroy();
-    state.hlsInstance = null;
-  }
+  destroyActivePlayers();
   if (el.mainVideoPlayer) {
-    el.mainVideoPlayer.pause();
-    el.mainVideoPlayer.removeAttribute("src");
-    el.mainVideoPlayer.load();
     el.mainVideoPlayer.style.display = "none";
   }
   if (el.mainIframePlayer) {

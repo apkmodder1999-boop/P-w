@@ -950,6 +950,14 @@ export function youtubeId(url?: string) {
   return m?.[1];
 }
 
+export const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
+
+export function buildStreamProxyUrl(targetUrl: string): string {
+  if (!targetUrl) return "";
+  if (targetUrl.includes("/api/stream-proxy?url=")) return targetUrl;
+  return `${STREAM_PROXY_BASE}${encodeURIComponent(targetUrl)}`;
+}
+
 /** Directly uses media URL without proxying */
 export function proxyStream(absoluteUrl: string): string {
   return absoluteUrl;
