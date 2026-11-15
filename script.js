@@ -1,20 +1,23 @@
 /**
- * 100% Pure Static PW Portal Client
- * Direct browser fetch to https://a.pimaxer.in
- * 0 Server Proxies | 0 Cloudflare Workers consumed
+ * 100% Pure Static PW Portal Client (Root Entry)
+ * Direct browser fetch to https://apipw.cc.cd
  */
 
-const API_BASE = "https://a.pimaxer.in";
+const API_BASE = "https://apipw.cc.cd";
+const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
+const BATCH_PAGE_SIZE = 60;
 
 // App State
 const state = {
   batches: [],
   filteredBatches: [],
+  batchDisplayLimit: BATCH_PAGE_SIZE,
   currentRoute: { view: "batches", params: {} },
   currentTab: "videos",
   activePdf: null,
   hlsInstance: null,
   playerMode: "html5",
+  currentSpeed: 1,
   activePlayback: null,
   // Pagination & Content State
   contentPagination: {
@@ -65,7 +68,6 @@ const el = {
   downloadBtnLabel: document.getElementById("downloadBtnLabel"),
 };
 
-// Ensure video player disables downloads
 if (el.mainVideoPlayer) {
   el.mainVideoPlayer.setAttribute("controlsList", "nodownload");
   el.mainVideoPlayer.oncontextmenu = () => false;
@@ -127,48 +129,18 @@ function parseHash() {
     parts[5]
   ) {
     return {
-      view: "contents",
+      view: "topicContent",
       params: { batchId: parts[1], subjectId: parts[3], topicId: parts[5] },
     };
   }
   return { view: "batches", params: {} };
 }
 
-// Update UI Breadcrumbs
-function updateBreadcrumbs(route, meta = {}) {
-  const crumbs = [{ label: "Batches", hash: "#/" }];
-
-  if (route.view === "subjects" || route.view === "topics" || route.view === "contents") {
-    crumbs.push({
-      label: meta.batchName || "Batch",
-      hash: `#/batch/${route.params.batchId}`,
-    });
-  }
-  if (route.view === "topics" || route.view === "contents") {
-    crumbs.push({
-      label: meta.subjectName || "Subject",
-      hash: `#/batch/${route.params.batchId}/subject/${route.params.subjectId}`,
-    });
-  }
-  if (route.view === "contents") {
-    crumbs.push({
-      label: meta.topicName || "Chapter",
-      hash: `#/batch/${route.params.batchId}/subject/${route.params.subjectId}/topic/${route.params.topicId}`,
-    });
-  }
-
-  el.breadcrumbs.innerHTML = crumbs
-    .map((c, i) => {
-      const isLast = i === crumbs.length - 1;
-      if (isLast) {
-        return `<span class="crumb active">${escapeHtml(c.label)}</span>`;
-      }
-      return `<a href="${c.hash}" class="crumb-link">${escapeHtml(c.label)}</a><span class="crumb-sep">/</span>`;
-    })
-    .join("");
+function navigate(path) {
+  window.location.hash = path;
 }
 
-// Escape HTML helper
+// Escape HTML to prevent XSS
 function escapeHtml(str) {
   if (!str) return "";
   return String(str)
@@ -179,7 +151,7 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-// Format date helper: "Uploaded on 16 Oct 2026"
+// Format date cleanly: "Uploaded on 16 Oct 2026"
 function formatUploadedDate(dateStr) {
   if (!dateStr) return "Uploaded document";
   try {
@@ -200,25 +172,55 @@ function formatUploadedDate(dateStr) {
       "Nov",
       "Dec",
     ];
-    const month = months[d.getMonth()];
-    const year = d.getFullYear();
-    return `Uploaded on ${day} ${month} ${year}`;
+    return `Uploaded on ${day} ${months[d.getMonth()]} ${d.getFullYear()}`;
   } catch {
     return "Uploaded document";
   }
+}
+
+// Update Breadcrumbs
+function updateBreadcrumbs(route) {
+  const { view, params } = route;
+  const crumbs = ['<a href="#/" class="crumb">Batches</a>'];
+
+  if (view === "batches") {
+    el.breadcrumbs.innerHTML = '<span class="crumb active">Batches</span>';
+    return;
+  }
+
+  if (params.batchId) {
+    if (view === "subjects") {
+      crumbs.push('<span class="crumb active">Subjects</span>');
+    } else {
+      crumbs.push(`<a href="#/batch/${params.batchId}" class="crumb">Subjects</a>`);
+    }
+  }
+
+  if (params.subjectId) {
+    if (view === "topics") {
+      crumbs.push('<span class="crumb active">Chapters</span>');
+    } else {
+      crumbs.push(
+        `<a href="#/batch/${params.batchId}/subject/${params.subjectId}" class="crumb">Chapters</a>`,
+      );
+    }
+  }
+
+  if (view === "topicContent") {
+    crumbs.push('<span class="crumb active">Study Material</span>');
+  }
+
+  el.breadcrumbs.innerHTML = crumbs.join(" <span>/</span> ");
 }
 
 // Format Name Filter: Checks if a name is an ID / UUID / Generic placeholder
 function isIdOrGeneric(name) {
   if (!name) return true;
   const s = String(name).trim().toLowerCase();
-  // UUID pattern (8-4-4-4-12)
   if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(\.pdf)?$/i.test(s)) {
     return true;
   }
-  // Hex hashes / IDs
   if (/^[a-f0-9]{16,}(\.pdf)?$/i.test(s)) return true;
-  // Generic words
   if (/^(document|attachment|file|homework|notes|class notes|pdf)[-_0-9]*(\.pdf)?$/i.test(s)) {
     return true;
   }
@@ -246,26 +248,16 @@ function cleanPdfFilename(title) {
 // View: Batches
 async function renderBatchesView() {
   el.filterSection.style.display = "block";
-  updateBreadcrumbs({ view: "batches" });
+  updateBreadcrumbs({ view: "batches", params: {} });
 
-  // 1. Instant recovery from localStorage cache
-  if (state.batches.length === 0) {
-    try {
-      const cached = localStorage.getItem("pw_static_batches_cache");
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          state.batches = parsed;
-          state.filteredBatches = [...state.batches];
-          applyBatchFilter();
-        }
-      }
-    } catch {
-      // Ignore cache parse error
-    }
+  // Clean up legacy partial cache from older API if present
+  try {
+    localStorage.removeItem("pw_static_batches_cache");
+  } catch {
+    // Ignore storage error
   }
 
-  // 2. If still empty, show loading skeleton
+  // Fetch all batches from rarestudy batches.json when memory state is empty
   if (state.batches.length === 0) {
     el.contentView.innerHTML = `
       <div class="grid-cards">
@@ -278,107 +270,131 @@ async function renderBatchesView() {
     `;
 
     try {
-      // Fetch Page 1 with standard fast limit=200
-      const res = await apiGet("/v1/batches?page=1&limit=200");
-      const page1Batches = Array.isArray(res?.data) ? res.data : [];
-      if (page1Batches.length === 0) throw new Error("No batches found.");
+      const res = await apiGet(BATCHES_JSON_URL, 35000);
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.batches)
+          ? res.batches
+          : Array.isArray(res?.data)
+            ? res.data
+            : [];
 
-      state.batches = page1Batches;
-      state.filteredBatches = [...state.batches];
+      if (list.length === 0) throw new Error("No batches found.");
 
-      try {
-        localStorage.setItem("pw_static_batches_cache", JSON.stringify(state.batches));
-      } catch {}
-
-      applyBatchFilter();
-
-      // Background load subsequent pages if total > 200
-      const total = typeof res?.total === "number" ? res.total : 0;
-      const limit = typeof res?.limit === "number" ? res.limit : 200;
-      if (total > page1Batches.length && limit > 0) {
-        const totalPages = Math.ceil(total / limit);
-        (async () => {
-          for (let p = 2; p <= totalPages; p++) {
-            try {
-              const nextRes = await apiGet(`/v1/batches?page=${p}&limit=${limit}`, 25000);
-              if (Array.isArray(nextRes?.data) && nextRes.data.length > 0) {
-                const existingIds = new Set(state.batches.map((b) => b._id || b.id));
-                const newBatches = nextRes.data.filter((b) => !existingIds.has(b._id || b.id));
-                if (newBatches.length > 0) {
-                  state.batches = state.batches.concat(newBatches);
-                  applyBatchFilter();
-                  try {
-                    localStorage.setItem("pw_static_batches_cache", JSON.stringify(state.batches));
-                  } catch {}
-                }
-              }
-            } catch {
-              // Ignore background fetch error
-            }
-          }
-        })();
-      }
+      state.batches = list;
+      state.filteredBatches = list;
+      applyBatchFilter(true);
     } catch (err) {
       if (state.batches.length === 0) {
         el.contentView.innerHTML = `
           <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
             <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load batches</h3>
             <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-            <button class="btn btn-primary" onclick="renderBatchesView()">Retry</button>
+            <button class="btn btn-primary" type="button" onclick="renderBatchesView()">Retry</button>
           </div>
         `;
         return;
       }
     }
   } else {
-    applyBatchFilter();
+    applyBatchFilter(false);
   }
 }
 
-function applyBatchFilter() {
+window.renderBatchesView = renderBatchesView;
+
+window.loadMoreBatches = function () {
+  state.batchDisplayLimit += BATCH_PAGE_SIZE;
+  applyBatchFilter(false);
+};
+
+function applyBatchFilter(resetLimit = true) {
+  if (resetLimit !== false) {
+    state.batchDisplayLimit = BATCH_PAGE_SIZE;
+  }
+
   const q = (el.searchInput.value || "").trim().toLowerCase();
   el.searchClearBtn.style.display = q ? "block" : "none";
 
   if (!q) {
-    state.filteredBatches = [...state.batches];
+    state.filteredBatches = state.batches;
   } else {
     state.filteredBatches = state.batches.filter((b) => {
       const name = (b.name || "").toLowerCase();
+      const byName = (b.byName || "").toLowerCase();
       const cls = (b.class || "").toLowerCase();
-      const by = (b.byName || "").toLowerCase();
-      return name.includes(q) || cls.includes(q) || by.includes(q);
+      const slug = (b.slug || "").toLowerCase();
+      const exam = (Array.isArray(b.exam) ? b.exam.join(" ") : b.exam || "").toLowerCase();
+      return (
+        name.includes(q) ||
+        byName.includes(q) ||
+        cls.includes(q) ||
+        exam.includes(q) ||
+        slug.includes(q)
+      );
     });
   }
 
-  el.batchStats.textContent = `Showing ${state.filteredBatches.length} of ${state.batches.length} batches`;
+  const visibleBatches = state.filteredBatches.slice(0, state.batchDisplayLimit);
+  const totalMatching = state.filteredBatches.length;
+  const totalAll = state.batches.length;
 
-  if (state.filteredBatches.length === 0) {
+  el.batchStats.textContent =
+    totalMatching === totalAll
+      ? `Showing ${visibleBatches.length} of ${totalAll} batches`
+      : `Showing ${visibleBatches.length} of ${totalMatching} matching batches (${totalAll} total)`;
+
+  if (totalMatching === 0) {
     el.contentView.innerHTML = `
       <div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">
-        No batches found matching "${escapeHtml(q)}".
+        No batches match your search "${escapeHtml(q)}".
       </div>
     `;
     return;
   }
 
+  const remaining = totalMatching - visibleBatches.length;
+  const loadMoreHtml =
+    remaining > 0
+      ? `
+        <div class="load-more-wrapper">
+          <button id="loadMoreBatchesBtn" class="btn-load-more" type="button" onclick="loadMoreBatches()">
+            Load More Batches (${remaining} more)
+          </button>
+        </div>
+      `
+      : "";
+
   el.contentView.innerHTML = `
     <div class="grid-cards">
-      ${state.filteredBatches
+      ${visibleBatches
         .map((b) => {
-          const img =
-            b.previewImage?.baseUrl && b.previewImage?.key
-              ? `${b.previewImage.baseUrl}${b.previewImage.key}`
-              : "";
+          const id = b._id || b.id;
+          let thumb = "";
+          if (typeof b.previewImage === "string") {
+            thumb = b.previewImage;
+          } else if (b.previewImage?.baseUrl && b.previewImage?.key) {
+            thumb = `${b.previewImage.baseUrl}${b.previewImage.key}`;
+          } else if (b.previewImageId?.baseUrl && b.previewImageId?.key) {
+            thumb = `${b.previewImageId.baseUrl}${b.previewImageId.key}`;
+          }
+
+          const name = escapeHtml(b.name || "Untitled Batch");
+          const cls = escapeHtml(b.class ? `Class ${b.class}` : b.byName || "");
+          const lang = escapeHtml(b.language || "");
+
           return `
-            <a href="#/batch/${b._id}" class="card">
-              <div class="card-thumb">
-                ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(b.name)}" loading="lazy" />` : '<div class="card-thumb-placeholder">PW</div>'}
-              </div>
+            <a href="#/batch/${id}" class="card">
+              ${
+                thumb
+                  ? `<img src="${escapeHtml(thumb)}" alt="${name}" class="card-thumb" loading="lazy" />`
+                  : `<div class="card-thumb-placeholder">PW</div>`
+              }
               <div class="card-content">
-                <div class="card-title">${escapeHtml(b.name)}</div>
+                <h2 class="card-title">${name}</h2>
                 <div class="card-meta">
-                  ${b.class ? `<span>${escapeHtml(b.class)}</span>` : ""}
-                  ${b.byName ? `<span>· ${escapeHtml(b.byName)}</span>` : ""}
+                  ${cls ? `<span class="badge badge-primary">${cls}</span>` : ""}
+                  ${lang ? `<span class="badge">${lang}</span>` : ""}
                 </div>
               </div>
             </a>
@@ -386,68 +402,81 @@ function applyBatchFilter() {
         })
         .join("")}
     </div>
+    ${loadMoreHtml}
   `;
 }
 
-// View: Subjects (uses /v1/{batchId}/get-batch-subjects with details fallback)
+// View: Subjects
 async function renderSubjectsView(batchId) {
   el.filterSection.style.display = "none";
   updateBreadcrumbs({ view: "subjects", params: { batchId } });
 
   el.contentView.innerHTML = `
+    <div class="page-header">
+      <div class="skeleton" style="height:28px;width:240px;margin-bottom:8px;"></div>
+    </div>
     <div class="grid-cards">
-      ${Array(4).fill('<div class="card"><div class="card-thumb skeleton"></div><div class="card-content"><div class="skeleton" style="height:18px;width:70%;"></div></div></div>').join("")}
+      ${Array(4).fill('<div class="card" style="height:120px;"><div class="skeleton" style="height:100%;width:100%;"></div></div>').join("")}
     </div>
   `;
 
   try {
     let subjects = [];
+    let batchName = "Batch Subjects";
 
-    // 1. Primary: /v1/{batchId}/get-batch-subjects
+    // Primary: /v3/batches/{batchId}/details
     try {
-      const res = await apiGet(`/v1/${batchId}/get-batch-subjects`);
-      if (Array.isArray(res?.data) && res.data.length > 0) {
-        subjects = res.data;
+      const detRes = await apiGet(`/v3/batches/${batchId}/details`);
+      if (detRes?.data?.name) batchName = detRes.data.name;
+      if (Array.isArray(detRes?.data?.subjects) && detRes.data.subjects.length > 0) {
+        subjects = detRes.data.subjects;
       }
     } catch {
-      // ignore
+      // ignore and try fallback
     }
 
-    // 2. Fallback: /v1/{batchId}/details
     if (subjects.length === 0) {
       try {
-        const detailsRes = await apiGet(`/v1/${batchId}/details`);
-        if (Array.isArray(detailsRes?.data?.subjects)) {
-          subjects = detailsRes.data.subjects;
+        const subRes = await apiGet(`/batches/${batchId}/subject`);
+        if (Array.isArray(subRes?.data) && subRes.data.length > 0) {
+          subjects = subRes.data;
         }
       } catch {
         // ignore
       }
     }
 
-    if (!subjects || subjects.length === 0) {
-      el.contentView.innerHTML =
-        '<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No subjects found for this batch.</div>';
+    if (subjects.length === 0) {
+      el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No subjects available in this batch.</div>`;
       return;
     }
 
     el.contentView.innerHTML = `
+      <div class="page-header">
+        <h1 class="page-title">${escapeHtml(batchName)}</h1>
+        <p class="page-subtitle">Select a subject to view chapters, lectures, and notes</p>
+      </div>
       <div class="grid-cards">
         ${subjects
           .map((s) => {
-            const name = s.subject || s.subjectName || "Subject";
-            const targetId = s._id || s.subjectId;
-            const img =
-              s.imageId?.baseUrl && s.imageId?.key ? `${s.imageId.baseUrl}${s.imageId.key}` : "";
+            const subId = s.slug || s._id || s.id;
+            const subName = escapeHtml(s.subject || s.subjectName || "Subject");
+            const img = s.imageId?.key
+              ? `${s.imageId.baseUrl || "https://static.pw.live/"}${s.imageId.key}`
+              : "";
+            const lecCount = s.lectureCount ? `${s.lectureCount} Lectures` : "";
+
             return `
-              <a href="#/batch/${batchId}/subject/${targetId}" class="card">
-                <div class="card-thumb">
-                  ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(name)}" loading="lazy" />` : '<div class="card-thumb-placeholder">📚</div>'}
-                </div>
-                <div class="card-content">
-                  <div class="card-title">${escapeHtml(name)}</div>
-                  <div class="card-meta">
-                    ${s.lectureCount ? `<span>${s.lectureCount} Lectures</span>` : ""}
+              <a href="#/batch/${batchId}/subject/${encodeURIComponent(subId)}" class="card">
+                <div class="card-content" style="flex-direction:row;align-items:center;gap:1rem;">
+                  ${
+                    img
+                      ? `<img src="${escapeHtml(img)}" alt="${subName}" style="width:52px;height:52px;border-radius:12px;object-fit:cover;flex-shrink:0;" />`
+                      : `<div class="item-icon" style="width:52px;height:52px;font-weight:800;font-size:1.1rem;">${subName.slice(0, 2).toUpperCase()}</div>`
+                  }
+                  <div style="min-width:0;flex:1;">
+                    <h2 class="card-title" style="margin-bottom:0.2rem;">${subName}</h2>
+                    ${lecCount ? `<span class="badge">${lecCount}</span>` : ""}
                   </div>
                 </div>
               </a>
@@ -457,13 +486,7 @@ async function renderSubjectsView(batchId) {
       </div>
     `;
   } catch (err) {
-    el.contentView.innerHTML = `
-      <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
-        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load subjects</h3>
-        <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-        <button class="btn btn-primary" onclick="renderSubjectsView('${batchId}')">Retry</button>
-      </div>
-    `;
+    el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Error loading subjects: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -473,38 +496,79 @@ async function renderTopicsView(batchId, subjectId) {
   updateBreadcrumbs({ view: "topics", params: { batchId, subjectId } });
 
   el.contentView.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:0.75rem;">
-      ${Array(6).fill('<div class="item-row skeleton" style="height:60px;"></div>').join("")}
+    <div class="list-stack">
+      ${Array(6).fill('<div class="item-row"><div class="skeleton" style="height:40px;width:100%;"></div></div>').join("")}
     </div>
   `;
 
   try {
-    const res = await apiGet(`/v1/${batchId}/subject/${subjectId}/topics?page=1`);
-    const topics = Array.isArray(res?.data) ? res.data : [];
+    const cleanSubjectId = decodeURIComponent(subjectId);
+    let res;
+    try {
+      res = await apiGet(
+        `/v2/batches/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=1`,
+      );
+    } catch {
+      res = await apiGet(
+        `/v1/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=1`,
+      );
+    }
+
+    let topics = Array.isArray(res?.data) ? res.data : [];
+    const totalCount = res?.paginate?.totalCount || 0;
+    const limit = res?.paginate?.limit || 20;
+
+    if (totalCount > topics.length && limit > 0) {
+      const totalPages = Math.ceil(totalCount / limit);
+      const pagePromises = [];
+      for (let p = 2; p <= totalPages; p++) {
+        pagePromises.push(
+          apiGet(
+            `/v2/batches/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=${p}`,
+          ).catch(() => null),
+        );
+      }
+      const morePages = await Promise.all(pagePromises);
+      for (const pRes of morePages) {
+        if (Array.isArray(pRes?.data)) {
+          topics = topics.concat(pRes.data);
+        }
+      }
+    }
 
     if (topics.length === 0) {
-      el.contentView.innerHTML =
-        '<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No chapters found.</div>';
+      el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No chapters found in this subject.</div>`;
       return;
     }
 
     el.contentView.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:0.75rem;">
+      <div class="page-header">
+        <h1 class="page-title">Chapters</h1>
+        <p class="page-subtitle">${topics.length} chapters available</p>
+      </div>
+      <div class="list-stack">
         ${topics
           .map((t) => {
-            const name = t.name || "Chapter";
+            const topicId = t.slug || t._id || t.id;
+            const title = escapeHtml(t.name || "Untitled Chapter");
+            const videos = t.videos || t.lectureVideos || 0;
+            const notes = t.notes || 0;
+
             return `
-              <a href="#/batch/${batchId}/subject/${subjectId}/topic/${t._id}" class="item-row" style="text-decoration:none;cursor:pointer;">
+              <a href="#/batch/${batchId}/subject/${subjectId}/topic/${encodeURIComponent(topicId)}" class="item-row" style="text-decoration:none;color:inherit;">
                 <div class="item-left">
-                  <div style="width:36px;height:36px;border-radius:8px;background:var(--surface-2);display:grid;place-items:center;color:var(--primary);font-weight:700;">📖</div>
+                  <div class="item-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                  </div>
                   <div class="item-details">
-                    <div class="item-title" style="white-space:normal;">${escapeHtml(name)}</div>
+                    <div class="item-title">${title}</div>
                     <div class="item-meta">
-                      ${t.videos ? `<span>${t.videos} Lectures</span> · ` : ""}${t.notes ? `<span>${t.notes} Notes</span>` : ""}
+                      ${videos ? `<span>${videos} Lectures</span>` : ""}
+                      ${notes ? `<span>· ${notes} Notes</span>` : ""}
                     </div>
                   </div>
                 </div>
-                <div class="btn btn-primary" style="pointer-events:none;">Open</div>
+                <span class="btn btn-primary" style="padding:0.4rem 0.75rem;font-size:0.75rem;">Open</span>
               </a>
             `;
           })
@@ -512,31 +576,46 @@ async function renderTopicsView(batchId, subjectId) {
       </div>
     `;
   } catch (err) {
-    el.contentView.innerHTML = `
-      <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
-        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load chapters</h3>
-        <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-        <button class="btn btn-primary" onclick="renderTopicsView('${batchId}', '${subjectId}')">Retry</button>
-      </div>
-    `;
+    el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Error loading chapters: ${escapeHtml(err.message)}</div>`;
   }
 }
 
-// View: Topic Contents (Lectures, Notes, DPPs) with Pagination
-async function renderContentsView(batchId, subjectId, topicId, tab = state.currentTab) {
-  state.currentTab = tab;
+// View: Topic Content (Lectures / DPP Videos / Notes / DPP Notes) with Pagination
+async function renderTopicContentView(batchId, subjectId, rawTopicId) {
   el.filterSection.style.display = "none";
-  updateBreadcrumbs({
-    view: "contents",
-    params: { batchId, subjectId, topicId },
-  });
+  const topicId = decodeURIComponent(rawTopicId);
+  updateBreadcrumbs({ view: "topicContent", params: { batchId, subjectId, topicId } });
 
-  // Initialize pagination state
+  const tabs = [
+    { key: "videos", label: "Lectures" },
+    { key: "DppVideos", label: "DPP Videos" },
+    { key: "notes", label: "Notes" },
+    { key: "DppNotes", label: "DPPs" },
+  ];
+
+  el.contentView.innerHTML = `
+    <div class="page-header">
+      <h1 class="page-title">Chapter Resources</h1>
+    </div>
+    <div class="tabs-bar">
+      ${tabs
+        .map(
+          (t) =>
+            `<button class="tab-btn ${state.currentTab === t.key ? "active" : ""}" type="button" onclick="selectTab('${t.key}', '${batchId}', '${subjectId}', '${encodeURIComponent(topicId)}')">${t.label}</button>`,
+        )
+        .join("")}
+    </div>
+    <div id="tabContentArea" class="list-stack">
+      <div class="item-row"><div class="skeleton" style="height:60px;width:100%;"></div></div>
+      <div class="item-row"><div class="skeleton" style="height:60px;width:100%;"></div></div>
+    </div>
+  `;
+
   state.contentPagination = {
     batchId,
     subjectId,
     topicId,
-    tab,
+    tab: state.currentTab,
     page: 1,
     limit: 20,
     totalCount: 0,
@@ -545,125 +624,79 @@ async function renderContentsView(batchId, subjectId, topicId, tab = state.curre
     loading: false,
   };
 
-  const tabsConfig = [
-    { key: "videos", label: "Lectures" },
-    { key: "DppVideos", label: "DPP Videos" },
-    { key: "notes", label: "Notes" },
-    { key: "DppNotes", label: "DPPs" },
-  ];
-
-  const tabsHtml = `
-    <div class="tabs-row">
-      ${tabsConfig
-        .map(
-          (t) => `
-        <button class="tab-btn ${t.key === tab ? "active" : ""}" onclick="switchContentTab('${batchId}', '${subjectId}', '${topicId}', '${t.key}')">
-          ${t.label}
-        </button>
-      `,
-        )
-        .join("")}
-    </div>
-    <div id="tabContentArea">
-      <div style="display:flex;flex-direction:column;gap:0.75rem;">
-        ${Array(5).fill('<div class="item-row skeleton" style="height:70px;"></div>').join("")}
-      </div>
-    </div>
-  `;
-
-  el.contentView.innerHTML = tabsHtml;
-  await fetchAndDisplayContentPage(1, false);
+  await fetchAndRenderContentPage(1);
 }
 
-// Fetch a single page of contents and update pagination
-async function fetchAndDisplayContentPage(page, append = false) {
-  const p = state.contentPagination;
-  p.page = page;
-  p.loading = true;
+window.selectTab = function (tabKey, batchId, subjectId, encodedTopicId) {
+  state.currentTab = tabKey;
+  renderTopicContentView(batchId, subjectId, encodedTopicId);
+};
+
+async function fetchAndRenderContentPage(page) {
+  const area = document.getElementById("tabContentArea");
+  if (!area) return;
+
+  const pState = state.contentPagination;
+  if (pState.loading) return;
+  pState.loading = true;
+
+  const loadMoreBtn = document.getElementById("loadMoreBtn");
+  if (loadMoreBtn) {
+    loadMoreBtn.disabled = true;
+    loadMoreBtn.textContent = "Loading...";
+  }
 
   try {
-    let newItems = [];
-    let paginateData = null;
-
+    const cleanSubjectId = decodeURIComponent(pState.subjectId);
+    let res;
     try {
-      const res = await apiGet(
-        `/v1/${p.batchId}/subject/${p.subjectId}/contents?page=${page}&tag=${p.topicId}&contentType=${p.tab}`,
+      res = await apiGet(
+        `/v2/batches/${pState.batchId}/subject/${encodeURIComponent(cleanSubjectId)}/contents?page=${page}&contentType=${pState.tab}&tag=${encodeURIComponent(pState.topicId)}`,
       );
-      if (Array.isArray(res?.data)) {
-        newItems = res.data;
-      }
-      paginateData = res?.paginate || null;
-      if (typeof res?.total === "number" && !paginateData) {
-        paginateData = { totalCount: res.total, limit: 20 };
-      }
     } catch {
-      // ignore
+      res = await apiGet(
+        `/v1/${pState.batchId}/subject/${encodeURIComponent(cleanSubjectId)}/contents?page=${page}&contentType=${pState.tab}&tag=${encodeURIComponent(pState.topicId)}`,
+      );
     }
 
-    // Fallback: tag=all if page 1 returned empty
-    if (page === 1 && newItems.length === 0) {
-      try {
-        const allRes = await apiGet(
-          `/v1/${p.batchId}/subject/${p.subjectId}/contents?page=1&tag=all&contentType=${p.tab}`,
-        );
-        if (Array.isArray(allRes?.data)) {
-          newItems = allRes.data.filter((i) => i.tags?.some((t) => t._id === p.topicId));
-          if (newItems.length === 0) newItems = allRes.data;
-        }
-        paginateData = allRes?.paginate || null;
-      } catch {
-        // ignore
-      }
-    }
+    const newItems = Array.isArray(res?.data) ? res.data : [];
+    const paginate = res?.paginate || {};
+    const limit = paginate.limit || 20;
+    const totalCount = paginate.totalCount || 0;
 
-    if (append) {
-      p.items = p.items.concat(newItems);
+    if (page === 1) {
+      pState.items = newItems;
     } else {
-      p.items = newItems;
+      pState.items = pState.items.concat(newItems);
     }
 
-    const limit = paginateData?.limit || 20;
-    const totalCount =
-      paginateData?.totalCount ?? (newItems.length >= limit ? p.items.length + 1 : p.items.length);
+    pState.page = page;
+    pState.limit = limit;
+    pState.totalCount = totalCount;
+    pState.hasMore =
+      totalCount > 0 ? page * limit < totalCount : newItems.length >= limit && newItems.length > 0;
 
-    p.limit = limit;
-    p.totalCount = totalCount;
-    p.hasMore = p.items.length < totalCount && newItems.length > 0;
-    p.loading = false;
-
-    renderTabItems(p.items, p.batchId, p.tab, p.hasMore);
+    renderContentsList(area);
   } catch (err) {
-    p.loading = false;
-    document.getElementById("tabContentArea").innerHTML = `
-      <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
-        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load ${p.tab}</h3>
-        <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
-        <button class="btn btn-primary" onclick="fetchAndDisplayContentPage(1, false)">Retry</button>
-      </div>
-    `;
+    if (page === 1) {
+      area.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Failed to load ${pState.tab}: ${escapeHtml(err.message)}</div>`;
+    } else if (loadMoreBtn) {
+      loadMoreBtn.disabled = false;
+      loadMoreBtn.textContent = "Retry Load More";
+    }
+  } finally {
+    pState.loading = false;
   }
 }
 
-// Global Load More action
-window.loadMoreContents = async function () {
-  const p = state.contentPagination;
-  if (p.loading || !p.hasMore) return;
-
-  const btn = document.getElementById("loadMoreBtn");
-  if (btn) {
-    btn.textContent = "Loading...";
-    btn.disabled = true;
-  }
-
-  await fetchAndDisplayContentPage(p.page + 1, true);
+window.loadMoreContents = function () {
+  const nextPage = state.contentPagination.page + 1;
+  fetchAndRenderContentPage(nextPage);
 };
 
-window.switchContentTab = function (batchId, subjectId, topicId, tab) {
-  renderContentsView(batchId, subjectId, topicId, tab);
-};
+function renderContentsList(container) {
+  const { items, tab, batchId, hasMore } = state.contentPagination;
 
-function renderTabItems(items, batchId, tab, hasMore = false) {
-  const container = document.getElementById("tabContentArea");
   if (!items || items.length === 0) {
     container.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No ${tab} available in this chapter.</div>`;
     return;
@@ -681,7 +714,7 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
         const fallbackUrl =
           item.url ||
           item.videoDetails?.videoUrl ||
-          (videoDetailsId ? `https://a.pimaxer.in/stream/${videoDetailsId}/video.mp4` : "");
+          (videoDetailsId ? `${API_BASE}/stream/${videoDetailsId}/video.mp4` : "");
 
         return `
           <div class="item-row">
@@ -697,7 +730,7 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}')">
+            <button class="btn btn-primary" type="button" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}')">
               ▶ Play
             </button>
           </div>
@@ -708,7 +741,7 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
     const loadMoreHtml = hasMore
       ? `
         <div class="load-more-wrapper">
-          <button id="loadMoreBtn" class="btn-load-more" onclick="loadMoreContents()">Load More</button>
+          <button id="loadMoreBtn" class="btn-load-more" type="button" onclick="loadMoreContents()">Load More</button>
         </div>
       `
       : "";
@@ -717,13 +750,12 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
     return;
   }
 
-  // Notes & DPP Notes: Exact UX matching reference image (image_c5cf8030.png)
+  // Notes & DPP Notes
   const cardsHtml = items
     .map((item) => {
       const fallbackTitle = item.topic || item.name || "Class Notes";
       const attachments = [];
 
-      // Extract attachments from homeworkIds and attachmentIds
       for (const hw of item.homeworkIds || []) {
         for (const a of hw.attachmentIds || []) {
           const directUrl =
@@ -754,6 +786,10 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
         }
       }
 
+      if (attachments.length === 0 && item.url && /^https?:\/\//i.test(item.url)) {
+        attachments.push({ title: fallbackTitle, url: item.url });
+      }
+
       const displayTitle = attachments[0]?.title || fallbackTitle;
       const pdfUrl = attachments[0]?.url || "";
       const dateText = formatUploadedDate(item.startTime || item.date);
@@ -768,10 +804,10 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
             ${
               pdfUrl
                 ? `
-                  <button class="note-action-btn" title="View Document" onclick="openPdfDialog('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                   </button>
-                  <button class="note-action-btn" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   </button>
                 `
@@ -786,7 +822,7 @@ function renderTabItems(items, batchId, tab, hasMore = false) {
   const loadMoreHtml = hasMore
     ? `
       <div class="load-more-wrapper">
-        <button id="loadMoreBtn" class="btn-load-more" onclick="loadMoreContents()">Load More</button>
+        <button id="loadMoreBtn" class="btn-load-more" type="button" onclick="loadMoreContents()">Load More</button>
       </div>
     `
     : "";
@@ -840,27 +876,24 @@ function applyPlayerMode(mode) {
   const title = state.activePlayback?.title || "Lecture";
 
   if (mode === "html5") {
-    // Hide & stop iframe
     if (el.mainIframePlayer) {
       el.mainIframePlayer.style.display = "none";
       el.mainIframePlayer.src = "about:blank";
     }
 
-    // Show HTML5 controls & video
     if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
     if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
     if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "block";
 
     if (!streamUrl) return;
 
-    // Reset previous HLS instance
     if (state.hlsInstance) {
       state.hlsInstance.destroy();
       state.hlsInstance = null;
     }
 
-    if (streamUrl.includes(".m3u8") && window.Hls && Hls.isSupported()) {
-      const hls = new Hls({
+    if (streamUrl.includes(".m3u8") && window.Hls && window.Hls.isSupported()) {
+      const hls = new window.Hls({
         capLevelToPlayerSize: false,
         autoStartLoad: true,
       });
@@ -868,7 +901,7 @@ function applyPlayerMode(mode) {
       hls.loadSource(streamUrl);
       hls.attachMedia(el.mainVideoPlayer);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+      hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
         if (el.playerQualitySelect) {
           el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
           if (data.levels && data.levels.length > 0) {
@@ -887,13 +920,13 @@ function applyPlayerMode(mode) {
         }
       });
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
+      hls.on(window.Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
+            case window.Hls.ErrorTypes.NETWORK_ERROR:
               hls.startLoad();
               break;
-            case Hls.ErrorTypes.MEDIA_ERROR:
+            case window.Hls.ErrorTypes.MEDIA_ERROR:
               hls.recoverMediaError();
               break;
             default:
@@ -903,7 +936,6 @@ function applyPlayerMode(mode) {
         }
       });
     } else if (el.mainVideoPlayer) {
-      // Direct MP4 (from fallback or direct MP4 stream)
       if (el.playerQualitySelect) {
         el.playerQualitySelect.innerHTML = '<option value="-1">Original / MP4</option>';
       }
@@ -912,7 +944,6 @@ function applyPlayerMode(mode) {
       el.mainVideoPlayer.play().catch(() => {});
     }
   } else {
-    // iFrame mode
     if (state.hlsInstance) {
       state.hlsInstance.destroy();
       state.hlsInstance = null;
@@ -924,11 +955,9 @@ function applyPlayerMode(mode) {
       el.mainVideoPlayer.style.display = "none";
     }
 
-    // Hide HTML5-only speed & quality controls
     if (el.playerQualityContainer) el.playerQualityContainer.style.display = "none";
     if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "none";
 
-    // Load stream into iframe
     if (el.mainIframePlayer) {
       el.mainIframePlayer.title = title;
       el.mainIframePlayer.src = streamUrl || "about:blank";
@@ -984,17 +1013,24 @@ window.playVideoDirect = async function (
       fallbackUrl ||
       item?.url ||
       item?.videoDetails?.videoUrl ||
-      (_videoDetailsId ? `https://a.pimaxer.in/stream/${_videoDetailsId}/video.mp4` : "") ||
-      (item?.videoDetails?._id
-        ? `https://a.pimaxer.in/stream/${item.videoDetails._id}/video.mp4`
-        : "");
+      (_videoDetailsId ? `${API_BASE}/stream/${_videoDetailsId}/video.mp4` : "") ||
+      (item?.videoDetails?._id ? `${API_BASE}/stream/${item.videoDetails._id}/video.mp4` : "");
 
     if (candidateFallback) {
       streamUrl = candidateFallback;
-      console.info(
-        "Primary endpoint failed. Successfully activated fallback stream URL:",
-        streamUrl,
-      );
+    }
+  }
+
+  if (streamUrl) {
+    streamUrl = streamUrl.trim();
+    if (streamUrl.startsWith("/stream/")) {
+      streamUrl = `${API_BASE}${streamUrl}`;
+    } else {
+      streamUrl = streamUrl
+        .replace(/^https?:\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
+        .replace(/^\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
+        .replace(/^http:\/\/apipw\.cc\.cd\//i, `${API_BASE}/`)
+        .replace(/^\/\/apipw\.cc\.cd\//i, `${API_BASE}/`);
     }
   }
 
@@ -1021,7 +1057,6 @@ window.playVideoDirect = async function (
 
   el.videoLoadingSpinner.style.display = "none";
 
-  // Apply active player mode (defaults to html5 for working speed & quality)
   applyPlayerMode(state.playerMode || "html5");
 };
 
@@ -1081,7 +1116,7 @@ el.videoModal.addEventListener("click", (e) => {
   }
 });
 
-// PDF Dialog Logic: Safe Centering + Zero-Overlap Header + Direct Client Download
+// PDF Dialog Logic
 window.openPdfDialog = function (encodedTitle, encodedUrl) {
   const title = decodeURIComponent(encodedTitle);
   const url = decodeURIComponent(encodedUrl);
@@ -1103,14 +1138,12 @@ el.closePdfBtn.addEventListener("click", () => {
   state.activePdf = null;
 });
 
-// See button: open in new browser tab
 el.seePdfBtn.addEventListener("click", () => {
   if (!state.activePdf?.url) return;
   window.open(state.activePdf.url, "_blank", "noopener,noreferrer");
   el.pdfModal.style.display = "none";
 });
 
-// Download button: Pure client-side Blob download with accurate filename
 el.downloadPdfBtn.addEventListener("click", async () => {
   if (!state.activePdf?.url) return;
   const { url, filename } = state.activePdf;
@@ -1131,7 +1164,6 @@ el.downloadPdfBtn.addEventListener("click", async () => {
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
   } catch {
-    // Fallback if cross-origin blocks blob
     const a = document.createElement("a");
     a.href = url;
     a.target = "_blank";
@@ -1146,25 +1178,44 @@ el.downloadPdfBtn.addEventListener("click", async () => {
   }
 });
 
-// Search handling
+el.pdfModal.addEventListener("click", (e) => {
+  if (e.target === el.pdfModal) {
+    el.pdfModal.style.display = "none";
+    state.activePdf = null;
+  }
+});
+
+// Search events
 el.searchInput.addEventListener("input", applyBatchFilter);
 el.searchClearBtn.addEventListener("click", () => {
   el.searchInput.value = "";
   applyBatchFilter();
-  el.searchInput.focus();
 });
 
 // Theme Toggle
+function initTheme() {
+  const saved = localStorage.getItem("pw_static_theme") || "dark";
+  if (saved === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+}
+
 el.themeToggleBtn.addEventListener("click", () => {
-  const current = document.documentElement.getAttribute("data-theme") || "dark";
-  const next = current === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  if (isLight) {
+    document.documentElement.removeAttribute("data-theme");
+    localStorage.setItem("pw_static_theme", "dark");
+  } else {
+    document.documentElement.setAttribute("data-theme", "light");
+    localStorage.setItem("pw_static_theme", "light");
+  }
 });
 
-// Hash change router handler
+// Route Dispatcher
 function handleRoute() {
   const route = parseHash();
   state.currentRoute = route;
+  window.scrollTo(0, 0);
 
   if (route.view === "batches") {
     renderBatchesView();
@@ -1172,10 +1223,14 @@ function handleRoute() {
     renderSubjectsView(route.params.batchId);
   } else if (route.view === "topics") {
     renderTopicsView(route.params.batchId, route.params.subjectId);
-  } else if (route.view === "contents") {
-    renderContentsView(route.params.batchId, route.params.subjectId, route.params.topicId);
+  } else if (route.view === "topicContent") {
+    renderTopicContentView(route.params.batchId, route.params.subjectId, route.params.topicId);
+  } else {
+    navigate("#/");
   }
 }
 
+// Init
+initTheme();
 window.addEventListener("hashchange", handleRoute);
-window.addEventListener("DOMContentLoaded", handleRoute);
+handleRoute();

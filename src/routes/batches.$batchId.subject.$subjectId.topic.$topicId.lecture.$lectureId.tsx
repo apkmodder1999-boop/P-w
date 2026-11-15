@@ -44,6 +44,8 @@ export const Route = createFileRoute(
   validateSearch: (search: Record<string, unknown>) => ({
     videoId: typeof search["videoId"] === "string" ? (search["videoId"] as string) : undefined,
     title: typeof search["title"] === "string" ? (search["title"] as string) : undefined,
+    fallbackUrl:
+      typeof search["fallbackUrl"] === "string" ? (search["fallbackUrl"] as string) : undefined,
   }),
   head: () => ({
     meta: [
@@ -64,7 +66,11 @@ export const Route = createFileRoute(
 
 function LecturePage() {
   const { batchId, subjectId, topicId, lectureId } = Route.useParams();
-  const { videoId: searchVideoId, title: searchTitle } = Route.useSearch();
+  const {
+    videoId: searchVideoId,
+    title: searchTitle,
+    fallbackUrl: searchFallbackUrl,
+  } = Route.useSearch();
 
   // 1. Fetch item from content pages
   const {
@@ -126,7 +132,7 @@ function LecturePage() {
     },
   });
 
-  // 2. Query direct stream via A.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}
+  // 2. Query direct stream via apipw.cc.cd/v1/video-url-details?parentId={batchId}&childId={lectureId}
   const {
     data: videoData,
     isLoading: videoLoading,
@@ -166,9 +172,12 @@ function LecturePage() {
       const fallbackUrl =
         itemData?.url ||
         itemData?.videoDetails?.videoUrl ||
+        searchFallbackUrl ||
         (itemData?.videoDetails?._id
-          ? `https://a.pimaxer.in/stream/${itemData.videoDetails._id}/video.mp4`
-          : undefined);
+          ? `https://apipw.cc.cd/stream/${itemData.videoDetails._id}/video.mp4`
+          : searchVideoId
+            ? `https://apipw.cc.cd/stream/${searchVideoId}/video.mp4`
+            : undefined);
 
       if (fallbackUrl) {
         return {
@@ -282,7 +291,7 @@ function LecturePlayerView({
   const thumb = videoData?.image || item.videoDetails?.image || item.image;
 
   // Resolve and normalize stream URL:
-  // e.g. http://a.pimaxer.in/stream/{uuid}/video.mp4
+  // e.g. https://apipw.cc.cd/stream/{uuid}/video.mp4
   const rawStreamUrl =
     videoData?.videoUrl || item.videoDetails?.videoUrl || item.videoUrl || item.url;
 
@@ -292,9 +301,16 @@ function LecturePlayerView({
     streamUrl && (streamUrl.includes(".mp4") || streamUrl.includes("/stream/")),
   );
 
-  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("iframe");
+  const [playerMode, setPlayerMode] = useState<"iframe" | "html5">("html5");
 
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const playbackSpeedRef = useRef(1);
+  useEffect(() => {
+    playbackSpeedRef.current = playbackSpeed;
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackSpeed;
+    }
+  }, [playbackSpeed]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [streamFallbackAttempted, setStreamFallbackAttempted] = useState(false);
 
@@ -405,6 +421,15 @@ function LecturePlayerView({
 
   // Initialize playback via native HTML5 video or HLS.js with multi-quality detection
   useEffect(() => {
+    if (playerMode !== "html5") {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      setIsPlaying(false);
+      return;
+    }
+
     const video = videoRef.current;
     if (!video || !streamUrl) return;
 
@@ -412,18 +437,12 @@ function LecturePlayerView({
     if (isDirectMp4 || streamUrl.endsWith(".mp4")) {
       video.src = streamUrl;
       video.load();
-      // Attempt auto-playback on stream load
+      video.playbackRate = playbackSpeedRef.current;
       video.play().catch(() => {
         // Autoplay may be restricted until user interacts
       });
-      setQualityLevels([
-        { label: "Auto (Original)", height: 9999, index: -1 },
-        { label: "1080p FHD", height: 1080, index: 1080 },
-        { label: "720p HD", height: 720, index: 720 },
-        { label: "480p SD", height: 480, index: 480 },
-        { label: "360p Data Saver", height: 360, index: 360 },
-      ]);
-      setActiveQualityLabel("Auto (1080p)");
+      setQualityLevels([{ label: "Original / MP4", height: 9999, index: -1 }]);
+      setActiveQualityLabel("Original / MP4");
       return;
     }
 
@@ -440,6 +459,7 @@ function LecturePlayerView({
       hlsRef.current = hls;
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        video.playbackRate = playbackSpeedRef.current;
         video.play().catch(() => {});
         if (data.levels && data.levels.length > 0) {
           const detected = data.levels.map((lvl, index) => ({
@@ -484,6 +504,7 @@ function LecturePlayerView({
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
       video.src = proxiedHls;
       video.load();
+      video.playbackRate = playbackSpeedRef.current;
       video.play().catch(() => {});
       setQualityLevels([
         { label: "Auto (Adaptive)", height: 9999, index: -1 },
@@ -494,9 +515,10 @@ function LecturePlayerView({
     } else {
       video.src = streamUrl;
       video.load();
+      video.playbackRate = playbackSpeedRef.current;
       video.play().catch(() => {});
     }
-  }, [streamUrl, isDirectMp4]);
+  }, [streamUrl, isDirectMp4, playerMode]);
 
   const handleTogglePlay = () => {
     const video = videoRef.current;
@@ -739,47 +761,52 @@ function LecturePlayerView({
                   <span>Open Link</span>
                 </a>
               )}
-              {/* Skip backward 10s */}
-              <button
-                type="button"
-                onClick={() => handleSeek(-10)}
-                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
-                title="Rewind 10 seconds"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>10s</span>
-              </button>
+              {/* HTML5-only Skip & Speed Controls */}
+              {playerMode === "html5" && (
+                <>
+                  {/* Skip backward 10s */}
+                  <button
+                    type="button"
+                    onClick={() => handleSeek(-10)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                    title="Rewind 10 seconds"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>10s</span>
+                  </button>
 
-              {/* Skip forward 10s */}
-              <button
-                type="button"
-                onClick={() => handleSeek(10)}
-                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
-                title="Forward 10 seconds"
-              >
-                <RotateCw className="h-3 w-3" />
-                <span>10s</span>
-              </button>
+                  {/* Skip forward 10s */}
+                  <button
+                    type="button"
+                    onClick={() => handleSeek(10)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface"
+                    title="Forward 10 seconds"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    <span>10s</span>
+                  </button>
 
-              {/* Speed controls */}
-              <span className="text-muted-foreground text-[11px] ml-1">Speed:</span>
-              {[0.75, 1, 1.25, 1.5, 2].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => {
-                    setPlaybackSpeed(s);
-                    if (videoRef.current) videoRef.current.playbackRate = s;
-                  }}
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
-                    playbackSpeed === s
-                      ? "bg-primary text-primary-foreground font-semibold"
-                      : "bg-surface-2 text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {s}x
-                </button>
-              ))}
+                  {/* Speed controls */}
+                  <span className="text-muted-foreground text-[11px] ml-1">Speed:</span>
+                  {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => {
+                        setPlaybackSpeed(s);
+                        if (videoRef.current) videoRef.current.playbackRate = s;
+                      }}
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+                        playbackSpeed === s
+                          ? "bg-primary text-primary-foreground font-semibold"
+                          : "bg-surface-2 text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {s}x
+                    </button>
+                  ))}
+                </>
+              )}
 
               {/* Auto Sleep Timer Button & Dropdown */}
               <div className="relative ml-1" ref={sleepMenuRef}>
@@ -892,53 +919,55 @@ function LecturePlayerView({
                 )}
               </div>
 
-              {/* Multiple Quality Playback Selector */}
-              <div className="relative ml-1" ref={qualityMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setIsQualityOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
-                  title="Select playback quality"
-                >
-                  <SlidersHorizontal className="h-3 w-3 text-primary" />
-                  <span>Quality: {activeQualityLabel}</span>
-                </button>
+              {/* Multiple Quality Playback Selector (HTML5 only) */}
+              {playerMode === "html5" && (
+                <div className="relative ml-1" ref={qualityMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setIsQualityOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-surface hover:border-primary/40"
+                    title="Select playback quality"
+                  >
+                    <SlidersHorizontal className="h-3 w-3 text-primary" />
+                    <span>Quality: {activeQualityLabel}</span>
+                  </button>
 
-                {isQualityOpen && (
-                  <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
-                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
-                      Stream Quality
+                  {isQualityOpen && (
+                    <div className="absolute bottom-full right-0 mb-2 w-48 rounded-xl border border-border bg-surface p-1.5 shadow-2xl z-30">
+                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
+                        Stream Quality
+                      </div>
+                      {(qualityLevels.length > 0
+                        ? qualityLevels
+                        : [
+                            { label: "Auto (Adaptive)", height: 9999, index: -1 },
+                            { label: "1080p FHD", height: 1080, index: 1080 },
+                            { label: "720p HD", height: 720, index: 720 },
+                            { label: "480p SD", height: 480, index: 480 },
+                            { label: "360p Data Saver", height: 360, index: 360 },
+                          ]
+                      ).map((q) => {
+                        const isSelected = currentQualityIndex === q.index;
+                        return (
+                          <button
+                            key={`${q.label}-${q.index}`}
+                            type="button"
+                            onClick={() => handleQualityChange(q)}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                              isSelected
+                                ? "bg-primary text-primary-foreground font-semibold"
+                                : "text-foreground hover:bg-surface-2"
+                            }`}
+                          >
+                            <span>{q.label}</span>
+                            {isSelected && <Check className="h-3.5 w-3.5" />}
+                          </button>
+                        );
+                      })}
                     </div>
-                    {(qualityLevels.length > 0
-                      ? qualityLevels
-                      : [
-                          { label: "Auto (Adaptive)", height: 9999, index: -1 },
-                          { label: "1080p FHD", height: 1080, index: 1080 },
-                          { label: "720p HD", height: 720, index: 720 },
-                          { label: "480p SD", height: 480, index: 480 },
-                          { label: "360p Data Saver", height: 360, index: 360 },
-                        ]
-                    ).map((q) => {
-                      const isSelected = currentQualityIndex === q.index;
-                      return (
-                        <button
-                          key={`${q.label}-${q.index}`}
-                          type="button"
-                          onClick={() => handleQualityChange(q)}
-                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                            isSelected
-                              ? "bg-primary text-primary-foreground font-semibold"
-                              : "text-foreground hover:bg-surface-2"
-                          }`}
-                        >
-                          <span>{q.label}</span>
-                          {isSelected && <Check className="h-3.5 w-3.5" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>

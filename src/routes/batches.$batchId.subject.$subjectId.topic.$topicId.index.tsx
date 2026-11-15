@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import {
   FileText,
   Clock,
@@ -8,18 +8,17 @@ import {
   Award,
   Play,
   Calendar,
-  BookOpen,
   AlertCircle,
   RefreshCw,
   Eye,
   Download,
+  Loader2,
 } from "lucide-react";
 import {
-  fetchTopicContent,
+  fetchTopicContentPage,
   itemAttachments,
   attachmentUrl,
   attachmentProxyUrl,
-  buildPimaxerStreamUrl,
   extractVideoId,
   type ContentType,
   type ContentItem,
@@ -76,12 +75,26 @@ function TopicPage() {
   const [tab, setTab] = useState<ContentType>(initialTab);
   const [previewPdf, setPreviewPdf] = useState<PdfItem | null>(null);
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["content", batchId, subjectId, topicId, tab, slug],
-    queryFn: () => fetchTopicContent(batchId, subjectId, tab, topicId, name, slug),
-  });
+  const { data, isLoading, error, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    useInfiniteQuery({
+      queryKey: ["content", batchId, subjectId, topicId, tab, slug],
+      initialPageParam: 1,
+      queryFn: ({ pageParam }) =>
+        fetchTopicContentPage(batchId, subjectId, tab, topicId, pageParam, name, slug),
+      getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+    });
 
-  const items = data ?? [];
+  const items = useMemo(() => {
+    const flat = data?.pages.flatMap((p) => p.items) ?? [];
+    const seen = new Set<string>();
+    return flat.filter((item) => {
+      const id = item._id || item.id;
+      if (!id) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [data]);
 
   return (
     <Shell>
@@ -203,6 +216,27 @@ function TopicPage() {
         })}
       </div>
 
+      {/* Load More Pagination Button */}
+      {hasNextPage && (
+        <div className="mt-7 flex justify-center">
+          <button
+            type="button"
+            onClick={() => fetchNextPage()}
+            disabled={isFetchingNextPage}
+            className="inline-flex min-w-[140px] items-center justify-center gap-2 rounded-lg border border-border bg-surface px-6 py-2.5 text-sm font-medium text-foreground transition hover:border-primary hover:bg-surface-2 disabled:opacity-60 cursor-pointer"
+          >
+            {isFetchingNextPage ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading...</span>
+              </>
+            ) : (
+              <span>Load More</span>
+            )}
+          </button>
+        </div>
+      )}
+
       {/* PDF Options Dialog: Save PDF & Open Direct */}
       <PdfOptionsDialog pdf={previewPdf} onClose={() => setPreviewPdf(null)} />
     </Shell>
@@ -222,6 +256,11 @@ function VideoRow({
 }) {
   // Strictly use top-level lecture item._id (data._id) as primary lectureId
   const lectureId = item._id || item.id;
+  const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id;
+  const fallbackStreamUrl =
+    item.url ||
+    item.videoDetails?.videoUrl ||
+    (videoDetailsId ? `https://apipw.cc.cd/stream/${videoDetailsId}/video.mp4` : undefined);
   const thumb = item.videoDetails?.image || item.image;
   const title = item.topic || item.name || item.videoDetails?.name || "Lecture Video";
   const duration = item.videoDetails?.duration || item.duration;
@@ -232,7 +271,11 @@ function VideoRow({
       <Link
         to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
         params={{ batchId, subjectId, topicId, lectureId }}
-        search={{ title: item.topic || item.name }}
+        search={{
+          videoId: videoDetailsId,
+          title: item.topic || item.name,
+          fallbackUrl: fallbackStreamUrl,
+        }}
         className="flex items-center gap-4 min-w-0 flex-1"
       >
         {thumb ? (
@@ -271,7 +314,11 @@ function VideoRow({
         <Link
           to="/batches/$batchId/subject/$subjectId/topic/$topicId/lecture/$lectureId"
           params={{ batchId, subjectId, topicId, lectureId }}
-          search={{ title: item.topic || item.name }}
+          search={{
+            videoId: videoDetailsId,
+            title: item.topic || item.name,
+            fallbackUrl: fallbackStreamUrl,
+          }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow transition hover:bg-primary/90"
         >
           <Play className="h-3 w-3 fill-current" />
@@ -443,8 +490,47 @@ function DocRow({
   item: ContentItem;
   onPreviewPdf?: (pdf: { name: string; url: string; proxyUrl: string }) => void;
 }) {
+  const [downloadingIdx, setDownloadingIdx] = useState<number | null>(null);
   const fallbackTitle = (item.topic || item.name || "Class Notes").trim();
   const dateText = formatUploadedDate(item.startTime || item.date);
+
+  const handleDirectDownload = async (file: { title: string; url: string }, idx: number) => {
+    if (!file.url || downloadingIdx !== null) return;
+    recordDocumentStudied(file.url, file.title);
+    setDownloadingIdx(idx);
+    const cleanName = file.title
+      .replace(/[/\\?%*:|"<>#]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const filename = cleanName.toLowerCase().endsWith(".pdf")
+      ? cleanName
+      : `${cleanName || "Class_Notes"}.pdf`;
+
+    try {
+      const response = await fetch(file.url, { mode: "cors" });
+      if (!response.ok) throw new Error("Fetch failed");
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch {
+      const a = document.createElement("a");
+      a.href = file.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setDownloadingIdx(null);
+    }
+  };
 
   // Collect all files from homeworkIds and attachmentIds
   const allFiles: { name: string; url: string; proxyUrl: string; title: string }[] = [];
@@ -507,7 +593,7 @@ function DocRow({
 
   if (allFiles.length === 0) {
     return (
-      <div className="card-surface flex flex-col justify-between p-4 min-h-[145px] border border-border/60">
+      <div className="card-surface flex flex-col justify-between p-4 min-h-[145px] border border-border/60 rounded-xl">
         <div>
           <h3 className="line-clamp-2 text-sm font-bold text-foreground leading-snug">
             {fallbackTitle}
@@ -550,11 +636,16 @@ function DocRow({
             </button>
             <button
               type="button"
-              onClick={() => onPreviewPdf?.(f)}
+              onClick={() => handleDirectDownload(f, idx)}
+              disabled={downloadingIdx === idx}
               title="Download Document"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/80 bg-surface-2 text-muted-foreground transition hover:border-primary hover:text-foreground hover:bg-surface-3 cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/80 bg-surface-2 text-muted-foreground transition hover:border-primary hover:text-foreground hover:bg-surface-3 disabled:opacity-60 cursor-pointer"
             >
-              <Download className="h-4 w-4" />
+              {downloadingIdx === idx ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>

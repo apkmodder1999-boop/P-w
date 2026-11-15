@@ -1,5 +1,5 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "physicswallah-app",
-  "pages_build_output_dir": "public/static-site"
+  "pages_build_output_dir": "."
 }

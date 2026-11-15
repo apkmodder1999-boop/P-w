@@ -1,4 +1,5 @@
-export const API_BASE = "https://a.pimaxer.in";
+export const API_BASE = "https://apipw.cc.cd";
+export const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 
 /**
  * Normalizes an API URL to match the current page protocol (e.g. upgrades http:// to https://
@@ -187,11 +188,17 @@ let memoryBatchesCache: Batch[] | null = null;
 async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
-  timeoutMs = 10000,
+  timeoutMs = 20000,
 ): Promise<Response> {
   const safeUrl = normalizeApiUrl(url);
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutId = setTimeout(() => {
+    try {
+      controller.abort("timeout");
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
   try {
     const res = await fetch(safeUrl, {
       ...options,
@@ -201,6 +208,10 @@ async function fetchWithTimeout(
     return res;
   } catch (err) {
     clearTimeout(timeoutId);
+    const msg = String((err as Error)?.message || "").toLowerCase();
+    if ((err as Error)?.name === "AbortError" || msg.includes("abort") || msg.includes("timeout")) {
+      throw new Error("Connection timed out. Please check your network and retry.");
+    }
     throw err;
   }
 }
@@ -239,9 +250,9 @@ async function getJSON<T>(url: string): Promise<T> {
     requestHeaders["authorization"] = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
   }
 
-  // Direct fetch to a.pimaxer.in (no proxy)
+  // Direct fetch to apipw.cc.cd (no proxy)
   try {
-    const res = await fetchWithTimeout(safeUrl, { headers: requestHeaders }, 10000);
+    const res = await fetchWithTimeout(safeUrl, { headers: requestHeaders }, 20000);
     if (res.ok) {
       const data = await res.json();
       return data as T;
@@ -377,12 +388,74 @@ export function getBatchImageUrl(
 }
 
 /**
- * Fetch completed batches for the website from primary proxy or backup.
- * Endpoint: /v1/batches?page=1&limit=200
- * Automatically fetches all pages if the upstream server caps each page (e.g. to 200).
+ * Normalize raw batch records into typed Batch objects with ID deduplication.
+ */
+function normalizeBatchRecords(allRecords: RawBatchRecord[]): Batch[] {
+  const seen = new Set<string>();
+  const list: Batch[] = [];
+
+  for (const b of allRecords) {
+    if (!b) continue;
+    const id = String(b._id || b.batch_id || b.id || "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    list.push({
+      _id: id,
+      name: String(b.name || "Untitled Batch"),
+      class: b.class,
+      slug: b.slug,
+      byName: b.byName ?? b.cohort ?? b.description ?? "",
+      startDate: b.startDate ?? b.start_date,
+      endDate: b.endDate ?? b.end_date,
+      language: b.language ?? b.medium ?? "Hinglish",
+      previewImage: getBatchImageUrl(b.previewImage) ?? b.photo ?? b.pngUrl,
+      feeTotal: typeof b.feeTotal === "number" ? b.feeTotal : undefined,
+      type: b.type ?? b.batch_type ?? (b.class ? `Class ${b.class}` : undefined),
+      status: b.status,
+      price: b.price,
+    });
+  }
+
+  return list;
+}
+
+/**
+ * Fetch batches from https://rarestudy.github.io/rarestudy/batches.json (primary),
+ * falling back to /v1/batches?page=1&limit=200 on failure.
  */
 async function fetchBatchesFromNetwork(): Promise<Batch[]> {
-  // 1. Try primary endpoint: http://a.pimaxer.in/v1/batches?page=1&limit=200
+  // 1. Primary: rarestudy.github.io/rarestudy/batches.json
+  try {
+    const response = await fetchWithTimeout(
+      BATCHES_JSON_URL,
+      { headers: { accept: "application/json" } },
+      35000,
+    );
+    if (response.ok) {
+      const res = (await response.json()) as
+        | RawBatchRecord[]
+        | { success?: boolean; batches?: RawBatchRecord[]; data?: RawBatchRecord[] };
+
+      const rawRecords = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.batches)
+          ? res.batches
+          : Array.isArray(res?.data)
+            ? res.data
+            : [];
+
+      const list = normalizeBatchRecords(rawRecords);
+      if (list.length > 0) {
+        saveBatchesToCache(list);
+        return list;
+      }
+    }
+  } catch {
+    // Fallback to paginated API endpoint
+  }
+
+  // 2. Fallback: /v1/batches?page=1&limit=200
   try {
     const json1 = await getJSON<{
       success?: boolean;
@@ -397,7 +470,6 @@ async function fetchBatchesFromNetwork(): Promise<Batch[]> {
       const total = typeof json1.total === "number" ? json1.total : allRecords.length;
       const limit = typeof json1.limit === "number" && json1.limit > 0 ? json1.limit : 200;
 
-      // If the upstream server has more records across multiple pages (e.g. total 254 with 200/page)
       if (total > allRecords.length && limit > 0) {
         const totalPages = Math.ceil(total / limit);
         const pagePromises: Promise<{ data?: RawBatchRecord[] } | null>[] = [];
@@ -418,33 +490,7 @@ async function fetchBatchesFromNetwork(): Promise<Batch[]> {
         }
       }
 
-      // Deduplicate by ID
-      const seen = new Set<string>();
-      const list: Batch[] = [];
-
-      for (const b of allRecords) {
-        if (!b) continue;
-        const id = String(b._id || b.batch_id || b.id || "");
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-
-        list.push({
-          _id: id,
-          name: String(b.name || "Untitled Batch"),
-          class: b.class,
-          slug: b.slug,
-          byName: b.byName ?? b.cohort ?? b.description ?? "",
-          startDate: b.startDate ?? b.start_date,
-          endDate: b.endDate ?? b.end_date,
-          language: b.language ?? b.medium ?? "Hinglish",
-          previewImage: getBatchImageUrl(b.previewImage) ?? b.photo ?? b.pngUrl,
-          feeTotal: typeof b.feeTotal === "number" ? b.feeTotal : undefined,
-          type: b.type ?? b.batch_type ?? (b.class ? `Class ${b.class}` : undefined),
-          status: b.status,
-          price: b.price,
-        });
-      }
-
+      const list = normalizeBatchRecords(allRecords);
       if (list.length > 0) {
         saveBatchesToCache(list);
         return list;
@@ -493,9 +539,32 @@ export async function fetchBatchSubjects(batchId: string): Promise<Subject[]> {
   return [];
 }
 
-/** Fetches full batch details and subjects */
+/** Fetches full batch details and subjects via /v3/batches/{batchId}/details */
 export async function fetchBatchDetails(batchId: string) {
-  // 1. Try /v1/{batchId}/details first
+  // 1. Try /v3/batches/{batchId}/details first
+  try {
+    const data = await getJSON<{
+      success?: boolean;
+      data: Batch & { subjects?: Subject[]; description?: string };
+    }>(`${API_BASE}/v3/batches/${batchId}/details`);
+
+    if (data?.data) {
+      const batch = data.data;
+      if (!batch.subjects || batch.subjects.length === 0) {
+        batch.subjects = await fetchBatchSubjects(batchId);
+      } else {
+        batch.subjects = batch.subjects.map((s) => ({
+          ...s,
+          subject: s.subject || s.subjectName || "Subject",
+        }));
+      }
+      return batch;
+    }
+  } catch {
+    // Fall through to v1 details / subjects fallback
+  }
+
+  // 2. Fallback: /v1/{batchId}/details
   try {
     const data = await getJSON<{
       success?: boolean;
@@ -504,7 +573,6 @@ export async function fetchBatchDetails(batchId: string) {
 
     if (data?.data) {
       const batch = data.data;
-      // If subjects missing in details, fetch via get-batch-subjects
       if (!batch.subjects || batch.subjects.length === 0) {
         batch.subjects = await fetchBatchSubjects(batchId);
       } else {
@@ -519,7 +587,7 @@ export async function fetchBatchDetails(batchId: string) {
     // Fall through to direct subjects fetch
   }
 
-  // 2. Direct subjects fallback
+  // 3. Direct subjects fallback
   const subjects = await fetchBatchSubjects(batchId);
   return {
     _id: batchId,
@@ -552,11 +620,44 @@ export function normalizeContentType(type: ContentType): string {
   }
 }
 
-/** Fetches topics/chapters for a subject: /v1/{batch_id}/subject/{subject_id}/topics?page=1 */
+/** Fetches topics/chapters for a subject: /v2/batches/{batch_id}/subject/{subject_id}/topics */
 export async function fetchTopics(batchId: string, subjectId: string): Promise<Topic[]> {
   try {
+    const data = await getJSON<{
+      success?: boolean;
+      data?: Topic[];
+      paginate?: { limit?: number; totalCount?: number };
+    }>(`${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/topics?page=1`);
+    if (data?.data && data.data.length > 0) {
+      let topics = [...data.data];
+      const totalCount = data.paginate?.totalCount ?? 0;
+      const limit = data.paginate?.limit ?? 20;
+      if (totalCount > topics.length && limit > 0) {
+        const totalPages = Math.ceil(totalCount / limit);
+        const pagePromises: Promise<{ data?: Topic[] } | null>[] = [];
+        for (let p = 2; p <= totalPages; p++) {
+          pagePromises.push(
+            getJSON<{ data?: Topic[] }>(
+              `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/topics?page=${p}`,
+            ).catch(() => null),
+          );
+        }
+        const extra = await Promise.all(pagePromises);
+        for (const pRes of extra) {
+          if (Array.isArray(pRes?.data)) {
+            topics = topics.concat(pRes.data);
+          }
+        }
+      }
+      return topics;
+    }
+  } catch {
+    // Fallback to v1 topics endpoint
+  }
+
+  try {
     const data = await getJSON<{ success?: boolean; data?: Topic[] }>(
-      `${API_BASE}/v1/${batchId}/subject/${subjectId}/topics?page=1`,
+      `${API_BASE}/v1/${batchId}/subject/${encodeURIComponent(subjectId)}/topics?page=1`,
     );
     if (data?.data && data.data.length > 0) return data.data;
   } catch {
@@ -576,7 +677,15 @@ export async function fetchContent(
   const mappedType = normalizeContentType(contentType);
 
   try {
-    const v1Url = `${API_BASE}/v1/${batchId}/subject/${subjectId}/contents?page=${page}&tag=${activeTag}&contentType=${mappedType}`;
+    const v2Url = `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=${encodeURIComponent(activeTag)}&contentType=${mappedType}`;
+    const res = await getJSON<{ success?: boolean; data?: ContentItem[] }>(v2Url);
+    if (res?.data && res.data.length > 0) return res.data;
+  } catch (e) {
+    if ((e as Error).message?.includes("session expired")) throw e;
+  }
+
+  try {
+    const v1Url = `${API_BASE}/v1/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=${encodeURIComponent(activeTag)}&contentType=${mappedType}`;
     const res = await getJSON<{ success?: boolean; data?: ContentItem[] }>(v1Url);
     if (res?.data && res.data.length > 0) return res.data;
   } catch (e) {
@@ -586,7 +695,7 @@ export async function fetchContent(
   if (activeTag !== "all") {
     try {
       const allRes = await getJSON<{ success?: boolean; data?: ContentItem[] }>(
-        `${API_BASE}/v1/${batchId}/subject/${subjectId}/contents?page=${page}&tag=all&contentType=${mappedType}`,
+        `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=all&contentType=${mappedType}`,
       );
       if (allRes?.data?.length) return allRes.data;
     } catch {
@@ -595,6 +704,133 @@ export async function fetchContent(
   }
 
   return [];
+}
+
+export type TopicContentPaginate = {
+  limit?: number;
+  totalCount?: number;
+  videosCount?: number;
+};
+
+export type TopicContentPage = {
+  items: ContentItem[];
+  paginate?: TopicContentPaginate;
+  hasMore: boolean;
+  page: number;
+};
+
+function computeHasMore(
+  itemsCount: number,
+  page: number,
+  paginate?: TopicContentPaginate,
+): boolean {
+  if (itemsCount === 0) return false;
+  const limit = paginate?.limit ?? 20;
+  const totalCount = paginate?.totalCount ?? 0;
+  if (totalCount > 0) {
+    return page * limit < totalCount;
+  }
+  return itemsCount >= limit;
+}
+
+/** Paginated content for a topic with full `paginate` metadata for Load More */
+export async function fetchTopicContentPage(
+  batchId: string,
+  subjectId: string,
+  contentType: ContentType,
+  topicId: string,
+  page = 1,
+  topicName?: string,
+  topicSlug?: string,
+): Promise<TopicContentPage> {
+  const mappedType = normalizeContentType(contentType);
+  const tagToUse = topicSlug || topicId;
+
+  // 1. Try /v2/batches/{batchId}/subject/{subjectId}/contents with slug or topicId
+  try {
+    const v2Url = `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=${encodeURIComponent(tagToUse)}&contentType=${mappedType}`;
+    const tagged = await getJSON<{
+      success?: boolean;
+      data?: ContentItem[];
+      paginate?: TopicContentPaginate;
+    }>(v2Url);
+    if (tagged.data?.length) {
+      const items = dedupe(tagged.data);
+      return {
+        items,
+        paginate: tagged.paginate,
+        hasMore: computeHasMore(tagged.data.length, page, tagged.paginate),
+        page,
+      };
+    }
+    if (page > 1) {
+      return { items: [], paginate: tagged.paginate, hasMore: false, page };
+    }
+  } catch (e) {
+    if ((e as Error).message?.includes("session expired")) {
+      throw e;
+    }
+  }
+
+  // 2. If topicId was used and didn't match, or vice versa
+  if (topicSlug && topicId !== topicSlug) {
+    try {
+      const v2Url = `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=${encodeURIComponent(topicId)}&contentType=${mappedType}`;
+      const tagged = await getJSON<{
+        success?: boolean;
+        data?: ContentItem[];
+        paginate?: TopicContentPaginate;
+      }>(v2Url);
+      if (tagged.data?.length) {
+        const items = dedupe(tagged.data);
+        return {
+          items,
+          paginate: tagged.paginate,
+          hasMore: computeHasMore(tagged.data.length, page, tagged.paginate),
+          page,
+        };
+      }
+      if (page > 1) {
+        return { items: [], paginate: tagged.paginate, hasMore: false, page };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. Fallback: tag=all with client-side filtering (only on page 1 or when paginated)
+  try {
+    const allRes = await getJSON<{
+      success?: boolean;
+      data?: ContentItem[];
+      paginate?: TopicContentPaginate;
+    }>(
+      `${API_BASE}/v2/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/contents?page=${page}&tag=all&contentType=${mappedType}`,
+    );
+    if (allRes?.data?.length) {
+      const matched = allRes.data.filter((i) =>
+        i.tags?.some(
+          (t) =>
+            t._id === topicId ||
+            (topicSlug && t._id === topicSlug) ||
+            (topicName && t.name?.trim() === topicName.trim()),
+        ),
+      );
+      const finalItems = matched.length ? dedupe(matched) : dedupe(allRes.data);
+      return {
+        items: finalItems,
+        paginate: allRes.paginate,
+        hasMore: computeHasMore(allRes.data.length, page, allRes.paginate),
+        page,
+      };
+    }
+  } catch (e) {
+    if ((e as Error).message?.includes("session expired")) {
+      throw e;
+    }
+  }
+
+  return { items: [], hasMore: false, page };
 }
 
 /** Content for a topic: fast fetch with slug or topicId */
@@ -606,55 +842,16 @@ export async function fetchTopicContent(
   topicName?: string,
   topicSlug?: string,
 ): Promise<ContentItem[]> {
-  const mappedType = normalizeContentType(contentType);
-  const tagToUse = topicSlug || topicId;
-
-  // 1. Try with slug or topicId
-  try {
-    const v1Url = `${API_BASE}/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=${tagToUse}&contentType=${mappedType}`;
-    const tagged = await getJSON<{ success?: boolean; data?: ContentItem[] }>(v1Url);
-    if (tagged.data?.length) return dedupe(tagged.data);
-  } catch (e) {
-    if ((e as Error).message?.includes("session expired")) {
-      throw e;
-    }
-  }
-
-  // 2. If topicId was used and didn't match, or vice versa
-  if (topicSlug && topicId !== topicSlug) {
-    try {
-      const v1Url = `${API_BASE}/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=${topicId}&contentType=${mappedType}`;
-      const tagged = await getJSON<{ success?: boolean; data?: ContentItem[] }>(v1Url);
-      if (tagged.data?.length) return dedupe(tagged.data);
-    } catch {
-      // ignore
-    }
-  }
-
-  // 3. Fallback: tag=all with client-side filtering
-  try {
-    const allRes = await getJSON<{ success?: boolean; data?: ContentItem[] }>(
-      `${API_BASE}/v1/${batchId}/subject/${subjectId}/contents?page=1&tag=all&contentType=${mappedType}`,
-    );
-    if (allRes?.data?.length) {
-      const matched = allRes.data.filter((i) =>
-        i.tags?.some(
-          (t) =>
-            t._id === topicId ||
-            (topicSlug && t._id === topicSlug) ||
-            (topicName && t.name?.trim() === topicName.trim()),
-        ),
-      );
-      if (matched.length) return dedupe(matched);
-      return dedupe(allRes.data);
-    }
-  } catch (e) {
-    if ((e as Error).message?.includes("session expired")) {
-      throw e;
-    }
-  }
-
-  return [];
+  const res = await fetchTopicContentPage(
+    batchId,
+    subjectId,
+    contentType,
+    topicId,
+    1,
+    topicName,
+    topicSlug,
+  );
+  return res.items;
 }
 
 function dedupe(items: ContentItem[]) {
@@ -784,7 +981,7 @@ export type VideoDetails = {
 };
 
 /**
- * Ensures any video stream URL containing /stream/ routes cleanly through https://a.pimaxer.in/stream/...
+ * Ensures any video stream URL containing /stream/ routes cleanly through https://apipw.cc.cd/stream/...
  * and avoids mixed content blocking in HTTPS browser environments.
  */
 export function buildPimaxerStreamUrl(rawUrl?: string): string {
@@ -792,12 +989,14 @@ export function buildPimaxerStreamUrl(rawUrl?: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("/stream/")) {
-    return `https://a.pimaxer.in${trimmed}`;
+    return `${API_BASE}${trimmed}`;
   }
   return trimmed
-    .replace(/^http:\/\/a\.pimaxer\.in\//i, "https://a.pimaxer.in/")
-    .replace(/^\/\/a\.pimaxer\.in\//i, "https://a.pimaxer.in/")
-    .replace(/^https?:\/\/stream\.srv-1\.pimaxer\.in\//i, "https://a.pimaxer.in/stream/");
+    .replace(/^https?:\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
+    .replace(/^\/\/a\.pimaxer\.in\//i, `${API_BASE}/`)
+    .replace(/^http:\/\/apipw\.cc\.cd\//i, `${API_BASE}/`)
+    .replace(/^\/\/apipw\.cc\.cd\//i, `${API_BASE}/`)
+    .replace(/^https?:\/\/stream\.srv-1\.pimaxer\.in\//i, `${API_BASE}/stream/`);
 }
 
 export function buildPimaxerStreamFallback(rawUrl?: string): string {
@@ -843,12 +1042,12 @@ export function getContentDuration(
 
 const toHls = (url: string) => url.replace(/\.mpd(\?|#|$)/i, ".m3u8$1");
 
-export const PRIMARY_STREAM_HOST = "https://a.pimaxer.in/stream";
+export const PRIMARY_STREAM_HOST = `${API_BASE}/stream`;
 
 /**
- * Fetches video metadata and direct MP4 streaming URL by video ID and parent/batch ID directly from a.pimaxer.in:
- * 1) https://a.pimaxer.in/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
- * 2) https://a.pimaxer.in/v1/videos/{videoId} (direct CORS fetch with access-control-allow-origin: *)
+ * Fetches video metadata and direct MP4 streaming URL by video ID and parent/batch ID directly from apipw.cc.cd:
+ * 1) https://apipw.cc.cd/v1/video-url-details?parentId={batchId}&childId={lectureId}&batchId={batchId}
+ * 2) https://apipw.cc.cd/v1/videos/{videoId} (direct CORS fetch with access-control-allow-origin: *)
  */
 export async function fetchVideoById(
   videoId: string,
@@ -863,11 +1062,11 @@ export async function fetchVideoById(
   }
 
   // 1. Primary: If parentId (bachhaID / batchId) is available, use official endpoint
-  // https://a.pimaxer.in/v1/video-url-details?parentId={bachhaID}&childId={lectureid}
+  // https://apipw.cc.cd/v1/video-url-details?parentId={bachhaID}&childId={lectureid}
   if (parentId) {
     try {
       const directRes = await fetchWithTimeout(
-        `https://a.pimaxer.in/v1/video-url-details?parentId=${parentId}&childId=${cleanId}&batchId=${parentId}`,
+        `${API_BASE}/v1/video-url-details?parentId=${parentId}&childId=${cleanId}&batchId=${parentId}`,
         {
           headers: {
             accept: "application/json",
@@ -902,10 +1101,10 @@ export async function fetchVideoById(
     }
   }
 
-  // 2. Direct fetch to https://a.pimaxer.in/v1/videos/{videoId}
+  // 2. Direct fetch to https://apipw.cc.cd/v1/videos/{videoId}
   try {
     const res = await fetchWithTimeout(
-      `https://a.pimaxer.in/v1/videos/${cleanId}`,
+      `${API_BASE}/v1/videos/${cleanId}`,
       { headers: { accept: "application/json", ...authHeader } },
       8000,
     );
@@ -959,9 +1158,9 @@ export function extractVideoId(urlOrId?: string): string | undefined {
   return undefined;
 }
 
-/** Builds the ultra-fast MP4 stream URL on a.pimaxer.in */
+/** Builds the ultra-fast MP4 stream URL on apipw.cc.cd */
 export function buildUltraFastMp4StreamUrl(streamUuid: string): string {
-  return `https://a.pimaxer.in/stream/${streamUuid}/video.mp4`;
+  return `${API_BASE}/stream/${streamUuid}/video.mp4`;
 }
 
 /** Converts any direct CDN or manifest URL to the HLS format */
