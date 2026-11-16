@@ -1246,3 +1246,91 @@ body {
 .batch-btn-enroll.is-enrolled:hover {
   background: rgba(37, 99, 235, 0.22);
 }
+
+/* Lecture Actions Group & Secondary Button */
+.item-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.btn-secondary {
+  background: var(--surface-2);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+}
+
+.btn-secondary:hover {
+  border-color: var(--primary);
+  background: var(--surface-3);
+}
+
+/* Schedule Details View */
+.schedule-back-row {
+  margin-bottom: 1rem;
+}
+
+.schedule-hero-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.5rem;
+}
+
+.schedule-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.schedule-hero-thumb {
+  width: 140px;
+  height: 80px;
+}
+
+.schedule-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
+.schedule-section {
+  margin-top: 1.5rem;
+}
+
+.schedule-section-title {
+  font-size: 1rem;
+  font-weight: 700;
+  margin-bottom: 0.85rem;
+}
+
+@media (max-width: 600px) {
+  .item-actions-group {
+    width: 100%;
+    flex-direction: column;
+  }
+  .schedule-hero-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .schedule-hero-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .schedule-hero-thumb {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
+}
+

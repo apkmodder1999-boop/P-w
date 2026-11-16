@@ -245,6 +245,43 @@ function parseHash() {
     parts[2] === "subject" &&
     parts[3] &&
     parts[4] === "topic" &&
+    parts[5] &&
+    parts[6] === "schedule" &&
+    parts[7]
+  ) {
+    return {
+      view: "scheduleDetails",
+      params: {
+        batchId: parts[1],
+        subjectId: parts[3],
+        topicId: parts[5],
+        scheduleId: parts[7],
+      },
+    };
+  }
+  if (
+    parts[0] === "batch" &&
+    parts[1] &&
+    parts[2] === "subject" &&
+    parts[3] &&
+    parts[4] === "schedule" &&
+    parts[5]
+  ) {
+    return {
+      view: "scheduleDetails",
+      params: {
+        batchId: parts[1],
+        subjectId: parts[3],
+        scheduleId: parts[5],
+      },
+    };
+  }
+  if (
+    parts[0] === "batch" &&
+    parts[1] &&
+    parts[2] === "subject" &&
+    parts[3] &&
+    parts[4] === "topic" &&
     parts[5]
   ) {
     return {
@@ -325,8 +362,18 @@ function updateBreadcrumbs(route) {
     }
   }
 
-  if (view === "topicContent") {
-    crumbs.push('<span class="crumb active">Study Material</span>');
+  if (params.topicId) {
+    if (view === "topicContent") {
+      crumbs.push('<span class="crumb active">Study Material</span>');
+    } else {
+      crumbs.push(
+        `<a href="#/batch/${params.batchId}/subject/${params.subjectId}/topic/${params.topicId}" class="crumb">Study Material</a>`,
+      );
+    }
+  }
+
+  if (view === "scheduleDetails") {
+    crumbs.push('<span class="crumb active">Notes &amp; More</span>');
   }
 
   el.breadcrumbs.innerHTML = crumbs.join(" <span>/</span> ");
@@ -947,8 +994,187 @@ window.loadMoreContents = function () {
   fetchAndRenderContentPage(nextPage);
 };
 
+function extractScheduleAttachments(data, fallbackTitle = "Class Notes") {
+  const attachments = [];
+  const seenUrls = new Set();
+
+  const pushAttachment = (att, groupTitle, badgeLabel) => {
+    if (!att) return;
+    const directUrl =
+      att.url ||
+      att.download_url ||
+      att.fileUrl ||
+      (att.key ? `${att.baseUrl || "https://static.pw.live/"}${att.key}` : "");
+    if (!directUrl || seenUrls.has(directUrl)) return;
+    seenUrls.add(directUrl);
+    attachments.push({
+      title: cleanNotesTitle(att.name, groupTitle || fallbackTitle),
+      subtitle: groupTitle || "",
+      badge: badgeLabel || "PDF",
+      url: directUrl,
+      createdAt: att.createdAt || "",
+    });
+  };
+
+  for (const hw of data?.homeworkIds || []) {
+    const badge = hw.note || "Class Notes";
+    const groupTitle = hw.topic || fallbackTitle;
+    for (const a of hw.attachmentIds || []) {
+      pushAttachment(a, groupTitle, badge);
+    }
+  }
+
+  for (const hw of data?.dppHomeworks || []) {
+    const badge = hw.note || "DPP";
+    const groupTitle = hw.topic || fallbackTitle;
+    for (const a of hw.attachmentIds || []) {
+      pushAttachment(a, groupTitle, badge);
+    }
+  }
+
+  for (const a of data?.attachmentIds || []) {
+    pushAttachment(a, fallbackTitle, "Attachment");
+  }
+
+  return attachments;
+}
+
+// View: Schedule Details (/v1/batches/:batchId/subject/:subjectId/schedule/:scheduleId/schedule-details)
+async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId = "") {
+  el.filterSection.style.display = "none";
+  updateBreadcrumbs({
+    view: "scheduleDetails",
+    params: { batchId, subjectId, topicId, scheduleId },
+  });
+
+  el.contentView.innerHTML = `
+    <div class="list-stack">
+      <div class="item-row"><div class="skeleton" style="height:110px;width:100%;"></div></div>
+      <div class="item-row"><div class="skeleton" style="height:80px;width:100%;"></div></div>
+    </div>
+  `;
+
+  try {
+    const cleanSubjectId = decodeURIComponent(subjectId);
+    const res = await apiGet(
+      `/v1/batches/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/schedule/${encodeURIComponent(scheduleId)}/schedule-details`,
+    );
+    const data = res?.data;
+    if (!data) {
+      throw new Error("Schedule details not found.");
+    }
+
+    const title = data.topic || data.videoDetails?.name || "Lecture Details";
+    const thumb = data.videoDetails?.image || "";
+    const duration = data.videoDetails?.duration || "";
+    const dateLabel = data.startTime ? formatUploadedDate(data.startTime) : "";
+    const fallbackUrl = data.url || data.videoDetails?.videoUrl || "";
+    const videoDetailsId = data.videoDetails?._id || data.videoDetails?.id || "";
+    const attachments = extractScheduleAttachments(data, title);
+    const backHash = topicId
+      ? `#/batch/${batchId}/subject/${subjectId}/topic/${topicId}`
+      : `#/batch/${batchId}/subject/${subjectId}`;
+
+    const attachmentsHtml =
+      attachments.length > 0
+        ? `
+          <div class="notes-grid">
+            ${attachments
+              .map(
+                (att) => `
+                  <div class="note-card">
+                    <div class="note-card-top">
+                      <span class="badge badge-primary" style="margin-bottom:0.45rem;">${escapeHtml(att.badge)}</span>
+                      <h3 class="note-card-title" title="${escapeHtml(att.title)}">${escapeHtml(att.title)}</h3>
+                      <span class="note-card-date">${escapeHtml(att.createdAt ? formatUploadedDate(att.createdAt) : "PDF Document")}</span>
+                    </div>
+                    <div class="note-card-actions">
+                      <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeURIComponent(att.title)}', '${encodeURIComponent(att.url)}')">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                      </button>
+                      <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(att.title)}', '${encodeURIComponent(att.url)}')">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                `,
+              )
+              .join("")}
+          </div>
+        `
+        : `<div class="item-row" style="justify-content:center;padding:2rem;color:var(--text-muted);">No notes or attachments available for this lecture.</div>`;
+
+    const timelineItems = Array.isArray(data.timeline) ? data.timeline : [];
+    const timelineHtml =
+      timelineItems.length > 0
+        ? `
+          <div class="schedule-section">
+            <h2 class="schedule-section-title">Topics Covered</h2>
+            <div class="list-stack">
+              ${timelineItems
+                .map(
+                  (t) => `
+                    <div class="item-row">
+                      <div class="item-details">
+                        <div class="item-title">${escapeHtml(t.topic || t.title || t.name || "Topic")}</div>
+                        ${t.time !== undefined ? `<div class="item-meta"><span>${escapeHtml(String(t.time))}</span></div>` : ""}
+                      </div>
+                    </div>
+                  `,
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+    el.contentView.innerHTML = `
+      <div class="schedule-back-row">
+        <a href="${backHash}" class="btn btn-secondary">← Back</a>
+      </div>
+      <div class="schedule-hero-card">
+        <div class="schedule-hero-main">
+          <div class="item-video-thumb schedule-hero-thumb">
+            ${thumb ? `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(title)}" />` : '<div class="card-thumb-placeholder">▶</div>'}
+          </div>
+          <div class="item-details">
+            ${data.subject?.name ? `<span class="badge badge-primary" style="margin-bottom:0.4rem;">${escapeHtml(data.subject.name)}</span>` : ""}
+            <h1 class="page-title" style="font-size:1.15rem;">${escapeHtml(title)}</h1>
+            <div class="item-meta">
+              ${duration ? `<span>${escapeHtml(duration)}</span>` : ""}
+              ${dateLabel ? `<span>· ${escapeHtml(dateLabel)}</span>` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="schedule-hero-actions">
+          <button
+            class="btn btn-primary"
+            type="button"
+            onclick="playVideoDirect('${batchId}', '${escapeHtml(data._id || scheduleId)}', '${encodeURIComponent(title)}', '${escapeHtml(videoDetailsId)}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}', '${encodeURIComponent(cleanSubjectId)}')"
+          >
+            ▶ Watch Lecture
+          </button>
+        </div>
+      </div>
+      <div class="schedule-section">
+        <h2 class="schedule-section-title">Notes &amp; Attachments (${attachments.length})</h2>
+        ${attachmentsHtml}
+      </div>
+      ${timelineHtml}
+    `;
+  } catch (err) {
+    el.contentView.innerHTML = `
+      <div class="item-row" style="flex-direction:column;text-align:center;padding:2rem;">
+        <h3 style="color:#ef4444;margin-bottom:0.5rem;">Failed to load lecture details</h3>
+        <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">${escapeHtml(err.message)}</p>
+        <button class="btn btn-primary" type="button" onclick="window.location.reload()">Retry</button>
+      </div>
+    `;
+  }
+}
+
 function renderContentsList(container) {
-  const { items, tab, batchId, hasMore } = state.contentPagination;
+  const { items, tab, batchId, subjectId, topicId, hasMore } = state.contentPagination;
 
   if (!items || items.length === 0) {
     container.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No ${tab} available in this chapter.</div>`;
@@ -965,6 +1191,7 @@ function renderContentsList(container) {
         const lectureId = item._id || item.id;
         const videoDetailsId = item.videoDetails?._id || item.videoDetails?.id || "";
         const fallbackUrl = item.url || item.videoDetails?.videoUrl || "";
+        const scheduleHash = `#/batch/${batchId}/subject/${subjectId}/topic/${encodeURIComponent(topicId)}/schedule/${encodeURIComponent(lectureId)}`;
 
         return `
           <div class="item-row">
@@ -980,9 +1207,14 @@ function renderContentsList(container) {
                 </div>
               </div>
             </div>
-            <button class="btn btn-primary" type="button" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}')">
-              ▶ Play
-            </button>
+            <div class="item-actions-group">
+              <button class="btn btn-primary" type="button" onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}')">
+                ▶ Play
+              </button>
+              <a class="btn btn-secondary" href="${scheduleHash}">
+                Notes &amp; more
+              </a>
+            </div>
           </div>
         `;
       })
@@ -1516,12 +1748,13 @@ window.playVideoDirect = async function (
   _videoDetailsId = "",
   encodedDuration = "",
   encodedFallbackUrl = "",
+  encodedSubjectId = "",
 ) {
   const title = decodeURIComponent(encodedTitle);
   const duration = decodeURIComponent(encodedDuration || "");
   const fallbackUrl = decodeURIComponent(encodedFallbackUrl || "");
   const subjectId = decodeURIComponent(
-    state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
+    encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
 
   hideUnplayableOverlay();
@@ -1546,7 +1779,7 @@ window.playVideoDirect = async function (
     console.warn("Primary /url1/get-video-url failed:", primaryErr);
   }
 
-  // 2. FALLBACK: Only if primary failed or returned empty, use URL from lecture item metadata if present
+  // 2. FALLBACK: Check schedule-details or lecture item metadata if primary failed
   if (!streamUrl) {
     const item = state.contentPagination.items.find(
       (i) =>
@@ -1557,6 +1790,16 @@ window.playVideoDirect = async function (
     const candidateFallback = fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "";
     if (candidateFallback) {
       streamUrl = candidateFallback;
+    } else if (batchId && subjectId && lectureId) {
+      try {
+        const detRes = await apiGet(
+          `/v1/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
+          15000,
+        );
+        streamUrl = detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "";
+      } catch {
+        // ignore fallback error
+      }
     }
   }
 
@@ -1756,6 +1999,13 @@ function handleRoute() {
     renderTopicsView(route.params.batchId, route.params.subjectId);
   } else if (route.view === "topicContent") {
     renderTopicContentView(route.params.batchId, route.params.subjectId, route.params.topicId);
+  } else if (route.view === "scheduleDetails") {
+    renderScheduleDetailsView(
+      route.params.batchId,
+      route.params.subjectId,
+      route.params.scheduleId,
+      route.params.topicId,
+    );
   } else {
     navigate("#/");
   }
