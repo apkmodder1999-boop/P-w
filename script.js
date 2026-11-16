@@ -4,6 +4,7 @@
  */
 
 const API_BASE = "https://apipw.cc.cd";
+const SCHOLARVERSE_VIDEO_API = "https://thescholarverse.in/api/get-video-url";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
 const BATCH_PAGE_SIZE = 60;
@@ -150,7 +151,15 @@ async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
     if (raw.startsWith("{") || raw.startsWith("[")) {
       try {
         const parsed = JSON.parse(raw);
-        return parsed?.data?.url || parsed?.data?.videoUrl || parsed?.videoUrl || parsed?.url || "";
+        return (
+          parsed?.data?.url ||
+          parsed?.data?.videoUrl ||
+          parsed?.data?.video_url ||
+          parsed?.videoUrl ||
+          parsed?.video_url ||
+          parsed?.url ||
+          ""
+        );
       } catch {
         return "";
       }
@@ -1482,6 +1491,30 @@ function playHlsViaStreamProxy(
     }
   });
 
+function buildPlaybackCandidate(rawUrl) {
+  const cleanUrl = (rawUrl || "").trim();
+  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(cleanUrl) ? cleanUrl : "";
+  const streamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(cleanUrl) : cleanUrl;
+  return { rawUrl: cleanUrl, streamUrl, mpdFallbackUrl };
+}
+
+function tryNextPlaybackCandidate() {
+  const active = state.activePlayback;
+  if (!active || !Array.isArray(active.candidates)) return false;
+  const nextIndex = (active.candidateIndex || 0) + 1;
+  if (nextIndex >= active.candidates.length) return false;
+
+  const next = buildPlaybackCandidate(active.candidates[nextIndex]);
+  if (!next.streamUrl) return false;
+
+  console.warn(`Playback candidate #${active.candidateIndex + 1} failed, trying #${nextIndex + 1}:`, next.rawUrl);
+  active.candidateIndex = nextIndex;
+  active.streamUrl = next.streamUrl;
+  active.mpdFallbackUrl = next.mpdFallbackUrl;
+  startStreamPlayback();
+  return true;
+}
+
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
     if (token !== state.mpdPlayToken || fallbackTriggered) return;
     if (data.fatal) {
@@ -1493,6 +1526,8 @@ function playHlsViaStreamProxy(
       } else if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
         onFallbackMpd();
+      } else if (tryNextPlaybackCandidate()) {
+        fallbackTriggered = true;
       } else {
         if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
         showUnplayableOverlay(
@@ -1519,6 +1554,7 @@ async function playProxiedMpdStream(rawMpdUrl) {
     const base = parsed.origin + parsed.pathname;
     baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
   } catch {
+    if (tryNextPlaybackCandidate()) return;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
     showUnplayableOverlay(rawMpdUrl, "Invalid stream URL format. Copy the URL below.");
     return;
@@ -1595,6 +1631,7 @@ async function playProxiedMpdStream(rawMpdUrl) {
     }
   }
 
+  if (tryNextPlaybackCandidate()) return;
   if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
   showUnplayableOverlay(
     rawMpdUrl,
@@ -1679,6 +1716,8 @@ async function startStreamPlayback() {
       return;
     }
 
+    if (tryNextPlaybackCandidate()) return;
+
     showUnplayableOverlay(
       streamUrl,
       "Your browser does not support HLS playback. Copy the URL below to open it in VLC, MX Player, or 1DM.",
@@ -1704,6 +1743,7 @@ if (el.mainVideoPlayer) {
         playProxiedMpdStream(mpdFallbackUrl);
         return;
       }
+      if (tryNextPlaybackCandidate()) return;
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
@@ -1769,45 +1809,69 @@ window.playVideoDirect = async function (
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
   }
 
-  let streamUrl = "";
+  const fetchToken = ++state.mpdPlayToken;
+  const item = state.contentPagination.items.find(
+    (i) =>
+      (i._id || i.id) === lectureId ||
+      (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
+  );
+  const urlType = item?.urlType || item?.scheduleType || "penpencilvdo";
 
-  // 1. PRIMARY: Fetch lecture stream URL from /url1/get-video-url
-  try {
-    const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
-    streamUrl = await fetchVideoUrlText(primaryEndpoint, 25000);
-  } catch (primaryErr) {
-    console.warn("Primary /url1/get-video-url failed:", primaryErr);
+  const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
+  const secondaryEndpoint = `${SCHOLARVERSE_VIDEO_API}?batchId=${encodeURIComponent(batchId)}&subjectId=${encodeURIComponent(subjectId)}&childId=${encodeURIComponent(lectureId)}&scheduleId=${encodeURIComponent(lectureId)}&Type=${encodeURIComponent(urlType)}&lectureId=${encodeURIComponent(lectureId)}`;
+
+  // 1. Fetch BOTH video URL APIs concurrently at once
+  const [primaryResult, secondaryResult] = await Promise.allSettled([
+    fetchVideoUrlText(primaryEndpoint, 25000),
+    fetchVideoUrlText(secondaryEndpoint, 25000),
+  ]);
+
+  if (fetchToken !== state.mpdPlayToken || el.videoModal.style.display === "none") {
+    return;
   }
 
-  // 2. FALLBACK: Check schedule-details or lecture item metadata if primary failed
-  if (!streamUrl) {
-    const item = state.contentPagination.items.find(
-      (i) =>
-        (i._id || i.id) === lectureId ||
-        (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
-    );
+  if (primaryResult.status === "rejected") {
+    console.warn("Primary /url1/get-video-url failed:", primaryResult.reason);
+  }
+  if (secondaryResult.status === "rejected") {
+    console.warn("Secondary thescholarverse API failed:", secondaryResult.reason);
+  }
 
-    const candidateFallback = fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "";
+  const firstApiUrl =
+    primaryResult.status === "fulfilled" && primaryResult.value ? primaryResult.value.trim() : "";
+  const secondApiUrl =
+    secondaryResult.status === "fulfilled" && secondaryResult.value
+      ? secondaryResult.value.trim()
+      : "";
+
+  const candidates = [];
+  if (firstApiUrl) candidates.push(firstApiUrl);
+  if (secondApiUrl && !candidates.includes(secondApiUrl)) candidates.push(secondApiUrl);
+
+  // 2. FALLBACK: Check item metadata or schedule-details only if both APIs returned nothing
+  if (candidates.length === 0) {
+    const candidateFallback = (fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "").trim();
     if (candidateFallback) {
-      streamUrl = candidateFallback;
+      candidates.push(candidateFallback);
     } else if (batchId && subjectId && lectureId) {
       try {
         const detRes = await apiGet(
           `/v1/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
           15000,
         );
-        streamUrl = detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "";
+        const detUrl = (detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "").trim();
+        if (detUrl) candidates.push(detUrl);
       } catch {
         // ignore fallback error
       }
     }
   }
 
-  if (streamUrl) {
-    streamUrl = streamUrl.trim();
+  if (fetchToken !== state.mpdPlayToken || el.videoModal.style.display === "none") {
+    return;
   }
 
-  if (!streamUrl) {
+  if (candidates.length === 0) {
     el.videoLoadingSpinner.style.display = "none";
     if (el.playerDurationText) {
       el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Stream URL not available for this lecture.</span>`;
@@ -1815,16 +1879,17 @@ window.playVideoDirect = async function (
     return;
   }
 
-  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(streamUrl) ? streamUrl : "";
-  const primaryStreamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(streamUrl) : streamUrl;
+  const initial = buildPlaybackCandidate(candidates[0]);
 
   state.activePlayback = {
     batchId,
     lectureId,
     title,
     duration,
-    streamUrl: primaryStreamUrl,
-    mpdFallbackUrl,
+    candidates,
+    candidateIndex: 0,
+    streamUrl: initial.streamUrl,
+    mpdFallbackUrl: initial.mpdFallbackUrl,
   };
 
   if (el.playerCopyUrlBtn) {
