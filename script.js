@@ -4,7 +4,6 @@
  */
 
 const API_BASE = "https://apipw.cc.cd";
-const SCHOLARVERSE_VIDEO_API = "https://thescholarverse.in/api/get-video-url";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
 const BATCH_PAGE_SIZE = 60;
@@ -48,6 +47,29 @@ const state = {
     hasMore: false,
     loading: false,
   },
+  // DPP Quiz State
+  pendingQuiz: null,
+  quiz: {
+    active: false,
+    mode: "practice",
+    loading: false,
+    error: "",
+    title: "",
+    testId: "",
+    maxDurationMin: 20,
+    questions: [],
+    currentIndex: 0,
+    answers: {},
+    checked: {},
+    bookmarks: {},
+    lang: "en",
+    languages: [{ code: "en", language: "English" }],
+    submitted: false,
+    reviewFilter: "all",
+    elapsedSeconds: 0,
+    remainingSeconds: 0,
+    timerId: null,
+  },
 };
 
 // DOM Elements
@@ -88,6 +110,28 @@ const el = {
   seePdfBtn: document.getElementById("seePdfBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
   downloadBtnLabel: document.getElementById("downloadBtnLabel"),
+  // DPP Quiz Modals
+  quizModeModal: document.getElementById("quizModeModal"),
+  quizModeSubtitle: document.getElementById("quizModeSubtitle"),
+  closeQuizModeBtn: document.getElementById("closeQuizModeBtn"),
+  startPracticeModeBtn: document.getElementById("startPracticeModeBtn"),
+  startQuizModeBtn: document.getElementById("startQuizModeBtn"),
+  quizPlayerOverlay: document.getElementById("quizPlayerOverlay"),
+  quizBackBtn: document.getElementById("quizBackBtn"),
+  quizTimerText: document.getElementById("quizTimerText"),
+  quizThemeBtn: document.getElementById("quizThemeBtn"),
+  quizLangSelect: document.getElementById("quizLangSelect"),
+  quizSubmitBtn: document.getElementById("quizSubmitBtn"),
+  quizBodyContainer: document.getElementById("quizBodyContainer"),
+  quizBottomBar: document.getElementById("quizBottomBar"),
+  quizClearBtn: document.getElementById("quizClearBtn"),
+  quizPaletteBtn: document.getElementById("quizPaletteBtn"),
+  quizBookmarkBtn: document.getElementById("quizBookmarkBtn"),
+  quizPrevBtn: document.getElementById("quizPrevBtn"),
+  quizNextBtn: document.getElementById("quizNextBtn"),
+  quizPaletteModal: document.getElementById("quizPaletteModal"),
+  closeQuizPaletteBtn: document.getElementById("closeQuizPaletteBtn"),
+  quizPaletteGrid: document.getElementById("quizPaletteGrid"),
 };
 
 if (el.mainVideoPlayer) {
@@ -151,15 +195,7 @@ async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
     if (raw.startsWith("{") || raw.startsWith("[")) {
       try {
         const parsed = JSON.parse(raw);
-        return (
-          parsed?.data?.url ||
-          parsed?.data?.videoUrl ||
-          parsed?.data?.video_url ||
-          parsed?.videoUrl ||
-          parsed?.video_url ||
-          parsed?.url ||
-          ""
-        );
+        return parsed?.data?.url || parsed?.data?.videoUrl || parsed?.videoUrl || parsed?.url || "";
       } catch {
         return "";
       }
@@ -897,9 +933,10 @@ async function renderTopicContentView(batchId, subjectId, rawTopicId) {
 
   const tabs = [
     { key: "videos", label: "Lectures" },
-    { key: "DppVideos", label: "DPP Videos" },
     { key: "notes", label: "Notes" },
-    { key: "DppNotes", label: "DPPs" },
+    { key: "exercises", label: "DPP Quiz" },
+    { key: "DppNotes", label: "DPP PDF" },
+    { key: "DppVideos", label: "DPP Video" },
   ];
 
   el.contentView.innerHTML = `
@@ -1137,6 +1174,48 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
         `
         : "";
 
+    const exercises = extractExercisesFromItems(
+      [data],
+      batchId,
+      data.batchSubjectId || (typeof data.subject === "object" ? data.subject?._id : "") || "",
+    );
+    const exercisesHtml =
+      exercises.length > 0
+        ? `
+          <div class="schedule-section">
+            <h2 class="schedule-section-title">DPP Quiz (${exercises.length})</h2>
+            <div class="list-stack">
+              ${exercises
+                .map(
+                  (ex) => `
+                    <div class="item-row">
+                      <div class="item-left">
+                        <div class="item-icon">?</div>
+                        <div class="item-details">
+                          <div class="item-title">${escapeHtml(ex.title)}</div>
+                          <div class="item-meta">
+                            ${ex.totalQuestions ? `<span>${ex.totalQuestions} Questions</span>` : ""}
+                            ${ex.totalMarks ? `<span>· ${ex.totalMarks} Marks</span>` : ""}
+                            ${ex.maxDuration ? `<span>· ${ex.maxDuration} Mins</span>` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        class="btn btn-primary"
+                        type="button"
+                        onclick="openDppQuizFromEncoded('${encodeURIComponent(JSON.stringify(ex))}')"
+                      >
+                        Start Quiz
+                      </button>
+                    </div>
+                  `,
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
     el.contentView.innerHTML = `
       <div class="schedule-back-row">
         <a href="${backHash}" class="btn btn-secondary">← Back</a>
@@ -1165,6 +1244,7 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
           </button>
         </div>
       </div>
+      ${exercisesHtml}
       <div class="schedule-section">
         <h2 class="schedule-section-title">Notes &amp; Attachments (${attachments.length})</h2>
         ${attachmentsHtml}
@@ -1238,6 +1318,54 @@ function renderContentsList(container) {
       : "";
 
     container.innerHTML = listHtml + loadMoreHtml;
+    return;
+  }
+
+  // DPP Quizzes (Exercises)
+  if (tab === "exercises") {
+    const quizzes = extractExercisesFromItems(items, batchId);
+    if (quizzes.length === 0) {
+      container.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No DPP Quizzes available in this chapter.</div>`;
+      return;
+    }
+
+    const quizListHtml = quizzes
+      .map(
+        (qz) => `
+          <div class="item-row">
+            <div class="item-left">
+              <div class="item-icon" style="font-weight:800;">Q</div>
+              <div class="item-details">
+                <div class="item-title">${escapeHtml(qz.title)}</div>
+                <div class="item-meta">
+                  ${qz.totalQuestions ? `<span>${qz.totalQuestions} Questions</span>` : ""}
+                  ${qz.totalMarks ? `<span>· ${qz.totalMarks} Marks</span>` : ""}
+                  ${qz.maxDuration ? `<span>· ${qz.maxDuration} Mins</span>` : ""}
+                  ${qz.startTime ? `<span>· ${formatUploadedDate(qz.startTime)}</span>` : ""}
+                </div>
+              </div>
+            </div>
+            <button
+              class="btn btn-primary"
+              type="button"
+              onclick="openDppQuizFromEncoded('${encodeURIComponent(JSON.stringify(qz))}')"
+            >
+              Start Quiz
+            </button>
+          </div>
+        `,
+      )
+      .join("");
+
+    const loadMoreHtml = hasMore
+      ? `
+        <div class="load-more-wrapper">
+          <button id="loadMoreBtn" class="btn-load-more" type="button" onclick="loadMoreContents()">Load More</button>
+        </div>
+      `
+      : "";
+
+    container.innerHTML = quizListHtml + loadMoreHtml;
     return;
   }
 
@@ -1491,30 +1619,6 @@ function playHlsViaStreamProxy(
     }
   });
 
-function buildPlaybackCandidate(rawUrl) {
-  const cleanUrl = (rawUrl || "").trim();
-  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(cleanUrl) ? cleanUrl : "";
-  const streamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(cleanUrl) : cleanUrl;
-  return { rawUrl: cleanUrl, streamUrl, mpdFallbackUrl };
-}
-
-function tryNextPlaybackCandidate() {
-  const active = state.activePlayback;
-  if (!active || !Array.isArray(active.candidates)) return false;
-  const nextIndex = (active.candidateIndex || 0) + 1;
-  if (nextIndex >= active.candidates.length) return false;
-
-  const next = buildPlaybackCandidate(active.candidates[nextIndex]);
-  if (!next.streamUrl) return false;
-
-  console.warn(`Playback candidate #${active.candidateIndex + 1} failed, trying #${nextIndex + 1}:`, next.rawUrl);
-  active.candidateIndex = nextIndex;
-  active.streamUrl = next.streamUrl;
-  active.mpdFallbackUrl = next.mpdFallbackUrl;
-  startStreamPlayback();
-  return true;
-}
-
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
     if (token !== state.mpdPlayToken || fallbackTriggered) return;
     if (data.fatal) {
@@ -1526,8 +1630,6 @@ function tryNextPlaybackCandidate() {
       } else if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
         onFallbackMpd();
-      } else if (tryNextPlaybackCandidate()) {
-        fallbackTriggered = true;
       } else {
         if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
         showUnplayableOverlay(
@@ -1554,7 +1656,6 @@ async function playProxiedMpdStream(rawMpdUrl) {
     const base = parsed.origin + parsed.pathname;
     baseDirUrl = base.slice(0, base.lastIndexOf("/") + 1);
   } catch {
-    if (tryNextPlaybackCandidate()) return;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
     showUnplayableOverlay(rawMpdUrl, "Invalid stream URL format. Copy the URL below.");
     return;
@@ -1631,7 +1732,6 @@ async function playProxiedMpdStream(rawMpdUrl) {
     }
   }
 
-  if (tryNextPlaybackCandidate()) return;
   if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
   showUnplayableOverlay(
     rawMpdUrl,
@@ -1716,8 +1816,6 @@ async function startStreamPlayback() {
       return;
     }
 
-    if (tryNextPlaybackCandidate()) return;
-
     showUnplayableOverlay(
       streamUrl,
       "Your browser does not support HLS playback. Copy the URL below to open it in VLC, MX Player, or 1DM.",
@@ -1743,7 +1841,6 @@ if (el.mainVideoPlayer) {
         playProxiedMpdStream(mpdFallbackUrl);
         return;
       }
-      if (tryNextPlaybackCandidate()) return;
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
@@ -1809,69 +1906,45 @@ window.playVideoDirect = async function (
     el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
   }
 
-  const fetchToken = ++state.mpdPlayToken;
-  const item = state.contentPagination.items.find(
-    (i) =>
-      (i._id || i.id) === lectureId ||
-      (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
-  );
-  const urlType = item?.urlType || item?.scheduleType || "penpencilvdo";
+  let streamUrl = "";
 
-  const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
-  const secondaryEndpoint = `${SCHOLARVERSE_VIDEO_API}?batchId=${encodeURIComponent(batchId)}&subjectId=${encodeURIComponent(subjectId)}&childId=${encodeURIComponent(lectureId)}&scheduleId=${encodeURIComponent(lectureId)}&Type=${encodeURIComponent(urlType)}&lectureId=${encodeURIComponent(lectureId)}`;
-
-  // 1. Fetch BOTH video URL APIs concurrently at once
-  const [primaryResult, secondaryResult] = await Promise.allSettled([
-    fetchVideoUrlText(primaryEndpoint, 25000),
-    fetchVideoUrlText(secondaryEndpoint, 25000),
-  ]);
-
-  if (fetchToken !== state.mpdPlayToken || el.videoModal.style.display === "none") {
-    return;
+  // 1. PRIMARY: Fetch lecture stream URL from /url1/get-video-url
+  try {
+    const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
+    streamUrl = await fetchVideoUrlText(primaryEndpoint, 25000);
+  } catch (primaryErr) {
+    console.warn("Primary /url1/get-video-url failed:", primaryErr);
   }
 
-  if (primaryResult.status === "rejected") {
-    console.warn("Primary /url1/get-video-url failed:", primaryResult.reason);
-  }
-  if (secondaryResult.status === "rejected") {
-    console.warn("Secondary thescholarverse API failed:", secondaryResult.reason);
-  }
+  // 2. FALLBACK: Check schedule-details or lecture item metadata if primary failed
+  if (!streamUrl) {
+    const item = state.contentPagination.items.find(
+      (i) =>
+        (i._id || i.id) === lectureId ||
+        (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
+    );
 
-  const firstApiUrl =
-    primaryResult.status === "fulfilled" && primaryResult.value ? primaryResult.value.trim() : "";
-  const secondApiUrl =
-    secondaryResult.status === "fulfilled" && secondaryResult.value
-      ? secondaryResult.value.trim()
-      : "";
-
-  const candidates = [];
-  if (firstApiUrl) candidates.push(firstApiUrl);
-  if (secondApiUrl && !candidates.includes(secondApiUrl)) candidates.push(secondApiUrl);
-
-  // 2. FALLBACK: Check item metadata or schedule-details only if both APIs returned nothing
-  if (candidates.length === 0) {
-    const candidateFallback = (fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "").trim();
+    const candidateFallback = fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "";
     if (candidateFallback) {
-      candidates.push(candidateFallback);
+      streamUrl = candidateFallback;
     } else if (batchId && subjectId && lectureId) {
       try {
         const detRes = await apiGet(
           `/v1/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
           15000,
         );
-        const detUrl = (detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "").trim();
-        if (detUrl) candidates.push(detUrl);
+        streamUrl = detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "";
       } catch {
         // ignore fallback error
       }
     }
   }
 
-  if (fetchToken !== state.mpdPlayToken || el.videoModal.style.display === "none") {
-    return;
+  if (streamUrl) {
+    streamUrl = streamUrl.trim();
   }
 
-  if (candidates.length === 0) {
+  if (!streamUrl) {
     el.videoLoadingSpinner.style.display = "none";
     if (el.playerDurationText) {
       el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Stream URL not available for this lecture.</span>`;
@@ -1879,17 +1952,16 @@ window.playVideoDirect = async function (
     return;
   }
 
-  const initial = buildPlaybackCandidate(candidates[0]);
+  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(streamUrl) ? streamUrl : "";
+  const primaryStreamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(streamUrl) : streamUrl;
 
   state.activePlayback = {
     batchId,
     lectureId,
     title,
     duration,
-    candidates,
-    candidateIndex: 0,
-    streamUrl: initial.streamUrl,
-    mpdFallbackUrl: initial.mpdFallbackUrl,
+    streamUrl: primaryStreamUrl,
+    mpdFallbackUrl,
   };
 
   if (el.playerCopyUrlBtn) {
@@ -2048,7 +2120,7 @@ function initTheme() {
   }
 }
 
-el.themeToggleBtn.addEventListener("click", () => {
+function toggleAppTheme() {
   const isLight = document.documentElement.getAttribute("data-theme") === "light";
   if (isLight) {
     document.documentElement.removeAttribute("data-theme");
@@ -2057,7 +2129,816 @@ el.themeToggleBtn.addEventListener("click", () => {
     document.documentElement.setAttribute("data-theme", "light");
     localStorage.setItem("pw_static_theme", "light");
   }
-});
+}
+
+el.themeToggleBtn.addEventListener("click", toggleAppTheme);
+if (el.quizThemeBtn) {
+  el.quizThemeBtn.addEventListener("click", toggleAppTheme);
+}
+
+// ======================== DPP QUIZ ENGINE ========================
+
+function extractExercisesFromItems(items, batchId, fallbackSubjectId = "") {
+  const results = [];
+  const seen = new Set();
+
+  for (const item of items || []) {
+    const scheduleId = item._id || item.id || "";
+    const subjectId =
+      item.batchSubjectId ||
+      (typeof item.subject === "object" ? item.subject?._id : "") ||
+      fallbackSubjectId ||
+      "";
+
+    for (const ex of item.exerciseIds || []) {
+      const firstContent = Array.isArray(ex.content) ? ex.content[0] || {} : {};
+      const exObj =
+        firstContent.exerciseDetails ||
+        (typeof firstContent.exerciseId === "object" && firstContent.exerciseId !== null
+          ? firstContent.exerciseId
+          : null) ||
+        {};
+
+      const testId =
+        exObj._id ||
+        exObj.id ||
+        (typeof firstContent.exerciseId === "string" ? firstContent.exerciseId : "") ||
+        ex._id ||
+        ex.id ||
+        "";
+
+      if (!testId || seen.has(`${scheduleId}:${testId}`)) continue;
+      seen.add(`${scheduleId}:${testId}`);
+
+      results.push({
+        testId,
+        batchId,
+        exerciseId: scheduleId || ex._id || testId,
+        batchScheduleId: scheduleId,
+        subjectId,
+        title: ex.title || exObj.name || item.topic || "DPP Quiz",
+        totalQuestions: exObj.totalQuestions || 0,
+        totalMarks: exObj.totalMarks || 0,
+        maxDuration: exObj.maxDuration || 20,
+        startTime: item.startTime || item.date || "",
+      });
+    }
+  }
+
+  return results;
+}
+
+window.openDppQuizFromEncoded = function (encodedConfig) {
+  try {
+    const config = JSON.parse(decodeURIComponent(encodedConfig));
+    openQuizModeModal(config);
+  } catch (err) {
+    console.error("Invalid DPP quiz payload:", err);
+  }
+};
+
+function openQuizModeModal(config) {
+  state.pendingQuiz = config;
+  const metaParts = [];
+  if (config.totalQuestions) metaParts.push(`${config.totalQuestions} Questions`);
+  if (config.totalMarks) metaParts.push(`${config.totalMarks} Marks`);
+  if (config.maxDuration) metaParts.push(`${config.maxDuration} Mins`);
+  if (el.quizModeSubtitle) {
+    el.quizModeSubtitle.textContent = metaParts.join(" · ") || config.title || "DPP Quiz";
+  }
+  if (el.quizModeModal) {
+    el.quizModeModal.style.display = "flex";
+  }
+}
+
+function closeQuizModeModal() {
+  if (el.quizModeModal) {
+    el.quizModeModal.style.display = "none";
+  }
+}
+
+if (el.closeQuizModeBtn) {
+  el.closeQuizModeBtn.addEventListener("click", closeQuizModeModal);
+}
+if (el.quizModeModal) {
+  el.quizModeModal.addEventListener("click", (e) => {
+    if (e.target === el.quizModeModal) closeQuizModeModal();
+  });
+}
+if (el.startPracticeModeBtn) {
+  el.startPracticeModeBtn.addEventListener("click", () => {
+    const cfg = state.pendingQuiz;
+    closeQuizModeModal();
+    if (cfg) startDppQuiz(cfg, "practice");
+  });
+}
+if (el.startQuizModeBtn) {
+  el.startQuizModeBtn.addEventListener("click", () => {
+    const cfg = state.pendingQuiz;
+    closeQuizModeModal();
+    if (cfg) startDppQuiz(cfg, "quiz");
+  });
+}
+
+async function fetchDppQuizPayload(config) {
+  const typesToTry = ["Start", "Resume", "Restart", "Reattempt", "Download"];
+  let lastErrorMsg = "Unable to load DPP Quiz.";
+
+  for (const attemptType of typesToTry) {
+    const params = new URLSearchParams();
+    if (config.batchId) params.set("batchId", config.batchId);
+    if (config.exerciseId) params.set("exerciseId", config.exerciseId);
+    params.set("testSource", "BATCH_QUIZ");
+    if (config.batchScheduleId) params.set("batchScheduleId", config.batchScheduleId);
+    if (/^[a-f0-9]{24}$/i.test(config.subjectId || "")) {
+      params.set("subjectId", config.subjectId);
+    }
+    params.set("type", attemptType);
+
+    const url = `${API_BASE}/v3/test-service/tests/${encodeURIComponent(config.testId)}/start-test?${params.toString()}`;
+    const res = await fetch(url, { headers: { accept: "application/json" } });
+    const json = await res.json().catch(() => null);
+
+    if (res.ok && json?.success && Array.isArray(json?.data?.sections)) {
+      return json.data;
+    }
+
+    const msg =
+      json?.error?.message ||
+      (Array.isArray(json?.fieldErrors) ? json.fieldErrors.join(", ") : "") ||
+      `HTTP ${res.status}`;
+    lastErrorMsg = msg;
+
+    if (/not purchased/i.test(msg)) {
+      throw new Error("This DPP quiz is not unlocked on the upstream API proxy for this batch.");
+    }
+  }
+
+  throw new Error(lastErrorMsg);
+}
+
+function stopQuizTimer() {
+  if (state.quiz.timerId) {
+    clearInterval(state.quiz.timerId);
+    state.quiz.timerId = null;
+  }
+}
+
+function formatQuizClock(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const hrs = String(Math.floor(s / 3600)).padStart(2, "0");
+  const mins = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const secs = String(s % 60).padStart(2, "0");
+  return `${hrs}:${mins}:${secs}`;
+}
+
+function startQuizTimer() {
+  stopQuizTimer();
+  const updateDisplay = () => {
+    if (!el.quizTimerText) return;
+    if (state.quiz.mode === "quiz") {
+      el.quizTimerText.textContent = formatQuizClock(state.quiz.remainingSeconds);
+    } else {
+      el.quizTimerText.textContent = formatQuizClock(state.quiz.elapsedSeconds);
+    }
+  };
+  updateDisplay();
+
+  state.quiz.timerId = setInterval(() => {
+    if (!state.quiz.active || state.quiz.submitted) {
+      stopQuizTimer();
+      return;
+    }
+    state.quiz.elapsedSeconds += 1;
+    if (state.quiz.mode === "quiz") {
+      state.quiz.remainingSeconds = Math.max(0, state.quiz.remainingSeconds - 1);
+      updateDisplay();
+      if (state.quiz.remainingSeconds <= 0) {
+        submitDppQuiz();
+      }
+    } else {
+      updateDisplay();
+    }
+  }, 1000);
+}
+
+function getLocalizedQuizText(textsObj, lang) {
+  if (!textsObj || typeof textsObj !== "object") return "";
+  return textsObj[lang] || textsObj.en || textsObj.hi || Object.values(textsObj)[0] || "";
+}
+
+function renderKatexSafely(rootEl) {
+  if (!rootEl || typeof window.renderMathInElement !== "function") return;
+  try {
+    window.renderMathInElement(rootEl, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "$", right: "$", display: false },
+        { left: "\\(", right: "\\)", display: false },
+        { left: "\\[", right: "\\]", display: true },
+      ],
+      throwOnError: false,
+    });
+  } catch {
+    // ignore KaTeX rendering errors
+  }
+}
+
+async function startDppQuiz(config, mode) {
+  stopQuizTimer();
+  state.quiz = {
+    active: true,
+    mode,
+    loading: true,
+    error: "",
+    title: config.title || "DPP Quiz",
+    testId: config.testId,
+    maxDurationMin: Number(config.maxDuration) || 20,
+    questions: [],
+    currentIndex: 0,
+    answers: {},
+    checked: {},
+    bookmarks: {},
+    lang: "en",
+    languages: [{ code: "en", language: "English" }],
+    submitted: false,
+    reviewFilter: "all",
+    elapsedSeconds: 0,
+    remainingSeconds: (Number(config.maxDuration) || 20) * 60,
+    timerId: null,
+  };
+
+  if (el.quizPlayerOverlay) el.quizPlayerOverlay.style.display = "flex";
+  if (el.quizBottomBar) el.quizBottomBar.style.display = "none";
+  if (el.quizSubmitBtn) el.quizSubmitBtn.style.display = "none";
+  if (el.quizTimerText) el.quizTimerText.textContent = "00:00:00";
+  if (el.quizBodyContainer) {
+    el.quizBodyContainer.innerHTML = `
+      <div class="item-row" style="justify-content:center;padding:3rem;flex-direction:column;gap:0.85rem;">
+        <div class="spinner"></div>
+        <p style="color:var(--text-muted);font-size:0.9rem;">Loading DPP questions...</p>
+      </div>
+    `;
+  }
+
+  try {
+    const data = await fetchDppQuizPayload(config);
+    const flatQuestions = [];
+    for (const sec of data.sections || []) {
+      const secName = sec.name === "Default section" ? "GENERAL" : sec.name || "GENERAL";
+      for (const q of sec.questions || []) {
+        flatQuestions.push({
+          ...q,
+          sectionName: secName,
+        });
+      }
+    }
+
+    if (flatQuestions.length === 0) {
+      throw new Error("No questions found in this DPP quiz.");
+    }
+
+    const langs =
+      Array.isArray(data.languageCodes) && data.languageCodes.length > 0
+        ? data.languageCodes
+        : [{ code: "en", language: "English" }];
+
+    state.quiz.loading = false;
+    state.quiz.title = data.test?.name || config.title || "DPP Quiz";
+    state.quiz.questions = flatQuestions;
+    state.quiz.languages = langs;
+    state.quiz.lang = langs.find((l) => l.isSelected)?.code || langs[0]?.code || "en";
+    if (data.remainingDuration && Number(data.remainingDuration) > 0) {
+      state.quiz.remainingSeconds = Number(data.remainingDuration);
+    }
+
+    if (el.quizLangSelect) {
+      el.quizLangSelect.innerHTML = langs
+        .map(
+          (l) =>
+            `<option value="${escapeHtml(l.code)}" ${l.code === state.quiz.lang ? "selected" : ""}>${escapeHtml(l.language || l.code)}</option>`,
+        )
+        .join("");
+    }
+
+    if (el.quizBottomBar) el.quizBottomBar.style.display = "block";
+    if (el.quizSubmitBtn) el.quizSubmitBtn.style.display = "inline-flex";
+
+    startQuizTimer();
+    renderCurrentQuizQuestion();
+  } catch (err) {
+    state.quiz.loading = false;
+    state.quiz.error = err.message || "Failed to load DPP quiz.";
+    if (el.quizBodyContainer) {
+      el.quizBodyContainer.innerHTML = `
+        <div class="item-row" style="flex-direction:column;text-align:center;padding:2.5rem;gap:0.85rem;">
+          <h3 style="color:#ef4444;">Unable to start DPP Quiz</h3>
+          <p style="font-size:0.88rem;color:var(--text-muted);max-width:460px;">${escapeHtml(state.quiz.error)}</p>
+          <button class="btn btn-primary" type="button" id="quizErrorBackBtn">Go Back</button>
+        </div>
+      `;
+      document.getElementById("quizErrorBackBtn")?.addEventListener("click", exitDppQuiz);
+    }
+  }
+}
+
+function exitDppQuiz() {
+  stopQuizTimer();
+  state.quiz.active = false;
+  if (el.quizPaletteModal) el.quizPaletteModal.style.display = "none";
+  if (el.quizPlayerOverlay) el.quizPlayerOverlay.style.display = "none";
+}
+
+function getQuizDifficultyLabel(level) {
+  if (level === 1) return "EASY";
+  if (level === 2) return "MEDIUM";
+  if (level === 3) return "HARD";
+  return "MEDIUM";
+}
+
+function isQuestionAnswered(q) {
+  const ans = state.quiz.answers[q._id];
+  if (Array.isArray(ans)) return ans.length > 0;
+  return ans !== undefined && ans !== null && String(ans).trim() !== "";
+}
+
+function isQuestionCorrect(q) {
+  const ans = state.quiz.answers[q._id];
+  const sols = Array.isArray(q.solutions) ? q.solutions.map(String) : [];
+  if (!isQuestionAnswered(q) || sols.length === 0) return false;
+
+  if (q.type === "Multiple") {
+    const picked = Array.isArray(ans) ? ans.map(String).sort() : [];
+    const expected = [...sols].sort();
+    return picked.length === expected.length && picked.every((v, i) => v === expected[i]);
+  }
+  if (q.type === "Numeric" || q.type === "Integer") {
+    const numAns = parseFloat(String(ans).trim());
+    return sols.some((s) => {
+      const numSol = parseFloat(String(s).trim());
+      if (!Number.isNaN(numAns) && !Number.isNaN(numSol)) {
+        return Math.abs(numAns - numSol) < 1e-4;
+      }
+      return String(ans).trim().toLowerCase() === String(s).trim().toLowerCase();
+    });
+  }
+  return sols.includes(String(ans));
+}
+
+function getSolutionHtml(q, lang) {
+  const list = Array.isArray(q.solutionDescription) ? q.solutionDescription : [];
+  const parts = list
+    .map((s) => getLocalizedQuizText(s.texts, lang))
+    .filter(Boolean);
+  if (parts.length > 0) return parts.join("<hr style='margin:0.75rem 0;border-color:var(--border-subtle);' />");
+  if (q.solutionText) return q.solutionText;
+  return "<p>Correct option highlighted above.</p>";
+}
+
+function renderCurrentQuizQuestion() {
+  if (!el.quizBodyContainer) return;
+  if (state.quiz.submitted) {
+    renderQuizResults();
+    return;
+  }
+
+  const q = state.quiz.questions[state.quiz.currentIndex];
+  if (!q) return;
+
+  const lang = state.quiz.lang;
+  const total = state.quiz.questions.length;
+  const qNum = state.quiz.currentIndex + 1;
+  const posMarks = q.positiveMarks ?? 4;
+  const negMarks = q.negativeMarks ?? 0;
+  const diffLabel = getQuizDifficultyLabel(q.difficultyLevel);
+  const qHtml = getLocalizedQuizText(q.texts, lang) || "<p>Question text unavailable.</p>";
+  const isPracticeRevealed = state.quiz.mode === "practice" && !!state.quiz.checked[q._id];
+  const sols = Array.isArray(q.solutions) ? q.solutions.map(String) : [];
+  const ans = state.quiz.answers[q._id];
+
+  let optionsHtml = "";
+  if (q.type === "Numeric" || q.type === "Integer") {
+    const val = ans !== undefined && ans !== null ? String(ans) : "";
+    optionsHtml = `
+      <div class="quiz-numeric-box">
+        <input
+          type="text"
+          id="quizNumericInput"
+          class="quiz-numeric-input"
+          placeholder="Enter numerical answer..."
+          value="${escapeHtml(val)}"
+          ${isPracticeRevealed ? "disabled" : ""}
+        />
+        ${
+          state.quiz.mode === "practice" && !isPracticeRevealed
+            ? `<button type="button" id="quizCheckNumericBtn" class="btn btn-primary">Check Answer</button>`
+            : ""
+        }
+      </div>
+      ${
+        isPracticeRevealed
+          ? `<p style="margin-top:0.65rem;font-size:0.85rem;font-weight:700;color:${isQuestionCorrect(q) ? "#34d399" : "#f87171"};">
+              ${isQuestionCorrect(q) ? "Correct!" : `Incorrect. Correct Answer: ${escapeHtml(sols.join(", "))}`}
+            </p>`
+          : ""
+      }
+    `;
+  } else {
+    const letters = ["A", "B", "C", "D", "E", "F"];
+    optionsHtml = `
+      <div class="quiz-options-stack">
+        ${(q.options || [])
+          .map((opt, idx) => {
+            const optId = String(opt._id);
+            const isSelected = Array.isArray(ans) ? ans.includes(optId) : String(ans) === optId;
+            const isCorrect = sols.includes(optId);
+            let cls = "";
+            let indicator = "";
+            if (isPracticeRevealed) {
+              if (isCorrect) {
+                cls = "correct";
+                indicator = "✓";
+              } else if (isSelected && !isCorrect) {
+                cls = "wrong";
+                indicator = "✕";
+              }
+            } else if (isSelected) {
+              cls = "selected";
+              indicator = "✓";
+            }
+
+            return `
+              <button
+                type="button"
+                class="quiz-option-btn ${cls}"
+                data-opt-id="${escapeHtml(optId)}"
+              >
+                <div class="quiz-option-main">
+                  <span class="quiz-option-key">${letters[idx] || idx + 1}.</span>
+                  <div class="quiz-option-content">${getLocalizedQuizText(opt.texts, lang)}</div>
+                </div>
+                <span class="quiz-option-indicator">${indicator}</span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+      ${
+        q.type === "Multiple" && state.quiz.mode === "practice" && !isPracticeRevealed
+          ? `<div style="margin-top:0.85rem;"><button type="button" id="quizCheckMultiBtn" class="btn btn-primary">Check Answer</button></div>`
+          : ""
+      }
+    `;
+  }
+
+  const solutionHtml = isPracticeRevealed
+    ? `
+      <div class="quiz-solution-box">
+        <div class="quiz-solution-title">Solution</div>
+        <div class="quiz-solution-body">${getSolutionHtml(q, lang)}</div>
+      </div>
+    `
+    : "";
+
+  el.quizBodyContainer.innerHTML = `
+    <div class="quiz-q-header">
+      <div class="quiz-q-title">Question ${qNum} <span style="font-size:0.8rem;color:var(--text-muted);font-weight:600;">of ${total}</span></div>
+      <div class="quiz-q-badges">
+        <span class="quiz-badge quiz-badge-section">${escapeHtml(q.sectionName || "GENERAL")}</span>
+        <span class="quiz-badge quiz-badge-diff">${diffLabel}</span>
+        <span class="quiz-badge quiz-badge-pos">+${posMarks}</span>
+        <span class="quiz-badge quiz-badge-neg">-${negMarks}</span>
+      </div>
+    </div>
+    <div class="quiz-question-card">${qHtml}</div>
+    ${optionsHtml}
+    ${solutionHtml}
+  `;
+
+  // Wire option clicks
+  el.quizBodyContainer.querySelectorAll(".quiz-option-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (isPracticeRevealed) return;
+      const optId = btn.dataset.optId;
+      if (!optId) return;
+
+      if (q.type === "Multiple") {
+        const prev = Array.isArray(state.quiz.answers[q._id]) ? [...state.quiz.answers[q._id]] : [];
+        const i = prev.indexOf(optId);
+        if (i >= 0) prev.splice(i, 1);
+        else prev.push(optId);
+        state.quiz.answers[q._id] = prev;
+      } else {
+        state.quiz.answers[q._id] = optId;
+        if (state.quiz.mode === "practice") {
+          state.quiz.checked[q._id] = true;
+        }
+      }
+      renderCurrentQuizQuestion();
+    });
+  });
+
+  const multiBtn = document.getElementById("quizCheckMultiBtn");
+  if (multiBtn) {
+    multiBtn.addEventListener("click", () => {
+      state.quiz.checked[q._id] = true;
+      renderCurrentQuizQuestion();
+    });
+  }
+
+  const numInput = document.getElementById("quizNumericInput");
+  if (numInput) {
+    numInput.addEventListener("input", (e) => {
+      state.quiz.answers[q._id] = e.target.value;
+    });
+  }
+
+  const checkNumBtn = document.getElementById("quizCheckNumericBtn");
+  if (checkNumBtn) {
+    checkNumBtn.addEventListener("click", () => {
+      state.quiz.checked[q._id] = true;
+      renderCurrentQuizQuestion();
+    });
+  }
+
+  // Update bottom bar controls
+  if (el.quizBookmarkBtn) {
+    const bm = !!state.quiz.bookmarks[q._id];
+    el.quizBookmarkBtn.classList.toggle("bookmarked", bm);
+    el.quizBookmarkBtn.textContent = bm ? "★" : "☆";
+  }
+  if (el.quizPrevBtn) {
+    el.quizPrevBtn.disabled = state.quiz.currentIndex <= 0;
+  }
+  if (el.quizNextBtn) {
+    el.quizNextBtn.textContent = state.quiz.currentIndex >= total - 1 ? "Finish" : "Next ›";
+  }
+
+  renderKatexSafely(el.quizBodyContainer);
+}
+
+function submitDppQuiz() {
+  stopQuizTimer();
+  state.quiz.submitted = true;
+  if (el.quizBottomBar) el.quizBottomBar.style.display = "none";
+  if (el.quizSubmitBtn) el.quizSubmitBtn.style.display = "none";
+  renderQuizResults();
+}
+
+function renderQuizResults() {
+  if (!el.quizBodyContainer) return;
+  const questions = state.quiz.questions;
+  const lang = state.quiz.lang;
+
+  let correct = 0;
+  let wrong = 0;
+  let skipped = 0;
+  let score = 0;
+  let maxScore = 0;
+
+  for (const q of questions) {
+    const pos = Number(q.positiveMarks ?? 4);
+    const neg = Number(q.negativeMarks ?? 0);
+    maxScore += pos;
+    if (!isQuestionAnswered(q)) {
+      skipped += 1;
+    } else if (isQuestionCorrect(q)) {
+      correct += 1;
+      score += pos;
+    } else {
+      wrong += 1;
+      score -= neg;
+    }
+  }
+
+  const attempted = correct + wrong;
+  const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
+  const filter = state.quiz.reviewFilter || "all";
+
+  const filteredQuestions = questions
+    .map((q, idx) => ({ q, idx }))
+    .filter(({ q }) => {
+      if (filter === "correct") return isQuestionAnswered(q) && isQuestionCorrect(q);
+      if (filter === "wrong") return isQuestionAnswered(q) && !isQuestionCorrect(q);
+      if (filter === "skipped") return !isQuestionAnswered(q);
+      return true;
+    });
+
+  const letters = ["A", "B", "C", "D", "E", "F"];
+  const reviewHtml = filteredQuestions
+    .map(({ q, idx }) => {
+      const answered = isQuestionAnswered(q);
+      const isRight = isQuestionCorrect(q);
+      const statusLabel = !answered ? "Skipped" : isRight ? "Correct" : "Wrong";
+      const statusColor = !answered ? "var(--text-muted)" : isRight ? "#34d399" : "#f87171";
+      const sols = Array.isArray(q.solutions) ? q.solutions.map(String) : [];
+      const ans = state.quiz.answers[q._id];
+
+      let optsBlock = "";
+      if (q.type === "Numeric" || q.type === "Integer") {
+        optsBlock = `
+          <p style="font-size:0.85rem;margin:0.5rem 0;">
+            Your Answer: <strong>${escapeHtml(answered ? String(ans) : "Not answered")}</strong> ·
+            Correct Answer: <strong style="color:#34d399;">${escapeHtml(sols.join(", "))}</strong>
+          </p>
+        `;
+      } else {
+        optsBlock = `
+          <div class="quiz-options-stack" style="margin-top:0.65rem;">
+            ${(q.options || [])
+              .map((opt, oIdx) => {
+                const optId = String(opt._id);
+                const isSelected = Array.isArray(ans) ? ans.includes(optId) : String(ans) === optId;
+                const isCorrectOpt = sols.includes(optId);
+                let cls = "";
+                let ind = "";
+                if (isCorrectOpt) {
+                  cls = "correct";
+                  ind = "✓";
+                } else if (isSelected && !isCorrectOpt) {
+                  cls = "wrong";
+                  ind = "✕";
+                }
+                return `
+                  <div class="quiz-option-btn ${cls}" style="cursor:default;">
+                    <div class="quiz-option-main">
+                      <span class="quiz-option-key">${letters[oIdx] || oIdx + 1}.</span>
+                      <div class="quiz-option-content">${getLocalizedQuizText(opt.texts, lang)}</div>
+                    </div>
+                    <span class="quiz-option-indicator">${ind}</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="quiz-review-item">
+          <div class="quiz-q-header">
+            <div class="quiz-q-title">Question ${idx + 1}</div>
+            <span style="font-size:0.8rem;font-weight:800;color:${statusColor};">${statusLabel}</span>
+          </div>
+          <div class="quiz-question-card" style="margin-bottom:0.75rem;">${getLocalizedQuizText(q.texts, lang)}</div>
+          ${optsBlock}
+          <div class="quiz-solution-box">
+            <div class="quiz-solution-title">Solution</div>
+            <div class="quiz-solution-body">${getSolutionHtml(q, lang)}</div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  el.quizBodyContainer.innerHTML = `
+    <div class="page-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;">
+      <div>
+        <h1 class="page-title">${escapeHtml(state.quiz.title)}</h1>
+        <p class="page-subtitle">Time Taken: ${formatQuizClock(state.quiz.elapsedSeconds)}</p>
+      </div>
+      <div style="display:flex;gap:0.5rem;">
+        <button type="button" id="quizReattemptBtn" class="btn btn-secondary">Reattempt</button>
+        <button type="button" id="quizDoneExitBtn" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+
+    <div class="quiz-summary-grid">
+      <div class="quiz-stat-card">
+        <div class="quiz-stat-val" style="color:var(--primary);">${score} / ${maxScore}</div>
+        <div class="quiz-stat-lbl">Score</div>
+      </div>
+      <div class="quiz-stat-card">
+        <div class="quiz-stat-val">${accuracy}%</div>
+        <div class="quiz-stat-lbl">Accuracy</div>
+      </div>
+      <div class="quiz-stat-card">
+        <div class="quiz-stat-val" style="color:#34d399;">${correct}</div>
+        <div class="quiz-stat-lbl">Correct</div>
+      </div>
+      <div class="quiz-stat-card">
+        <div class="quiz-stat-val" style="color:#f87171;">${wrong}</div>
+        <div class="quiz-stat-lbl">Wrong</div>
+      </div>
+      <div class="quiz-stat-card">
+        <div class="quiz-stat-val" style="color:var(--text-muted);">${skipped}</div>
+        <div class="quiz-stat-lbl">Skipped</div>
+      </div>
+    </div>
+
+    <div class="tabs-bar">
+      <button type="button" class="tab-btn ${filter === "all" ? "active" : ""}" data-rfilter="all">All (${questions.length})</button>
+      <button type="button" class="tab-btn ${filter === "correct" ? "active" : ""}" data-rfilter="correct">Correct (${correct})</button>
+      <button type="button" class="tab-btn ${filter === "wrong" ? "active" : ""}" data-rfilter="wrong">Wrong (${wrong})</button>
+      <button type="button" class="tab-btn ${filter === "skipped" ? "active" : ""}" data-rfilter="skipped">Skipped (${skipped})</button>
+    </div>
+
+    ${reviewHtml || `<div class="item-row" style="justify-content:center;padding:2rem;color:var(--text-muted);">No questions in this filter.</div>`}
+  `;
+
+  el.quizBodyContainer.querySelectorAll("[data-rfilter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.quiz.reviewFilter = btn.dataset.rfilter || "all";
+      renderQuizResults();
+    });
+  });
+
+  document.getElementById("quizDoneExitBtn")?.addEventListener("click", exitDppQuiz);
+  document.getElementById("quizReattemptBtn")?.addEventListener("click", () => {
+    state.quiz.answers = {};
+    state.quiz.checked = {};
+    state.quiz.submitted = false;
+    state.quiz.currentIndex = 0;
+    state.quiz.elapsedSeconds = 0;
+    state.quiz.remainingSeconds = state.quiz.maxDurationMin * 60;
+    if (el.quizBottomBar) el.quizBottomBar.style.display = "block";
+    if (el.quizSubmitBtn) el.quizSubmitBtn.style.display = "inline-flex";
+    startQuizTimer();
+    renderCurrentQuizQuestion();
+  });
+
+  renderKatexSafely(el.quizBodyContainer);
+}
+
+function openQuizPaletteModal() {
+  if (!el.quizPaletteModal || !el.quizPaletteGrid) return;
+  el.quizPaletteGrid.innerHTML = state.quiz.questions
+    .map((q, idx) => {
+      const classes = ["palette-num-btn"];
+      if (isQuestionAnswered(q)) classes.push("answered");
+      if (state.quiz.bookmarks[q._id]) classes.push("bookmarked");
+      if (idx === state.quiz.currentIndex) classes.push("current");
+      return `<button type="button" class="${classes.join(" ")}" data-qidx="${idx}">${idx + 1}</button>`;
+    })
+    .join("");
+
+  el.quizPaletteGrid.querySelectorAll("[data-qidx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.quiz.currentIndex = parseInt(btn.dataset.qidx || "0", 10);
+      el.quizPaletteModal.style.display = "none";
+      renderCurrentQuizQuestion();
+    });
+  });
+
+  el.quizPaletteModal.style.display = "flex";
+}
+
+if (el.quizBackBtn) el.quizBackBtn.addEventListener("click", exitDppQuiz);
+if (el.quizSubmitBtn) el.quizSubmitBtn.addEventListener("click", submitDppQuiz);
+if (el.quizLangSelect) {
+  el.quizLangSelect.addEventListener("change", (e) => {
+    state.quiz.lang = e.target.value || "en";
+    renderCurrentQuizQuestion();
+  });
+}
+if (el.quizClearBtn) {
+  el.quizClearBtn.addEventListener("click", () => {
+    const q = state.quiz.questions[state.quiz.currentIndex];
+    if (!q) return;
+    delete state.quiz.answers[q._id];
+    delete state.quiz.checked[q._id];
+    renderCurrentQuizQuestion();
+  });
+}
+if (el.quizBookmarkBtn) {
+  el.quizBookmarkBtn.addEventListener("click", () => {
+    const q = state.quiz.questions[state.quiz.currentIndex];
+    if (!q) return;
+    state.quiz.bookmarks[q._id] = !state.quiz.bookmarks[q._id];
+    renderCurrentQuizQuestion();
+  });
+}
+if (el.quizPrevBtn) {
+  el.quizPrevBtn.addEventListener("click", () => {
+    if (state.quiz.currentIndex > 0) {
+      state.quiz.currentIndex -= 1;
+      renderCurrentQuizQuestion();
+    }
+  });
+}
+if (el.quizNextBtn) {
+  el.quizNextBtn.addEventListener("click", () => {
+    if (state.quiz.currentIndex < state.quiz.questions.length - 1) {
+      state.quiz.currentIndex += 1;
+      renderCurrentQuizQuestion();
+    } else {
+      submitDppQuiz();
+    }
+  });
+}
+if (el.quizPaletteBtn) el.quizPaletteBtn.addEventListener("click", openQuizPaletteModal);
+if (el.closeQuizPaletteBtn) {
+  el.closeQuizPaletteBtn.addEventListener("click", () => {
+    el.quizPaletteModal.style.display = "none";
+  });
+}
+if (el.quizPaletteModal) {
+  el.quizPaletteModal.addEventListener("click", (e) => {
+    if (e.target === el.quizPaletteModal) {
+      el.quizPaletteModal.style.display = "none";
+    }
+  });
+}
 
 // Route Dispatcher
 function handleRoute() {
