@@ -1912,9 +1912,18 @@ el.closePdfBtn.addEventListener("click", () => {
   state.activePdf = null;
 });
 
+function toDirectStaticPwUrl(url) {
+  if (!url) return "";
+  return String(url).replace(
+    /^https?:\/\/cors\.testfile\.eu\.org\/static\.pw\.live/i,
+    "https://static.pw.live",
+  );
+}
+
 el.seePdfBtn.addEventListener("click", () => {
   if (!state.activePdf?.url) return;
-  window.open(state.activePdf.url, "_blank", "noopener,noreferrer");
+  const openUrl = toDirectStaticPwUrl(state.activePdf.url);
+  window.open(openUrl, "_blank", "noopener,noreferrer");
   el.pdfModal.style.display = "none";
 });
 
