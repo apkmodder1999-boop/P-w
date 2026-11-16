@@ -5,7 +5,12 @@
 
 const API_BASE = "https://apipw.cc.cd";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
-const STREAM_PROXY_BASE = "https://stream.lrnt1.workers.dev/api/stream-proxy?url=";
+const STREAM_PROXY_HOSTS = [
+  "https://stream.lrnt1.workers.dev",
+  "https://stream.lrnt2.workers.dev",
+  "https://stream.lrnt3.workers.dev",
+  "https://stream.lrnt4.workers.dev",
+];
 const BATCH_PAGE_SIZE = 60;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
 
@@ -1484,10 +1489,17 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-function buildStreamProxyUrl(targetUrl) {
+function getStreamProxyBase(proxyIndex = 0) {
+  const host = STREAM_PROXY_HOSTS[proxyIndex] || STREAM_PROXY_HOSTS[0];
+  return `${host}/api/stream-proxy?url=`;
+}
+
+function buildStreamProxyUrl(targetUrl, proxyIndex = 0) {
   if (!targetUrl) return "";
-  if (targetUrl.includes("/api/stream-proxy?url=")) return targetUrl;
-  return `${STREAM_PROXY_BASE}${encodeURIComponent(targetUrl)}`;
+  const cleanTarget = targetUrl.includes("/api/stream-proxy?")
+    ? unwrapStreamProxyUrl(targetUrl)
+    : targetUrl;
+  return `${getStreamProxyBase(proxyIndex)}${encodeURIComponent(cleanTarget)}`;
 }
 
 function unwrapStreamProxyUrl(maybeProxy, baseDirUrl = "") {
@@ -1500,11 +1512,15 @@ function unwrapStreamProxyUrl(maybeProxy, baseDirUrl = "") {
       return maybeProxy;
     }
   }
-  const proxyPrefix = "https://stream.lrnt1.workers.dev/api/";
-  if (baseDirUrl && maybeProxy.startsWith(proxyPrefix)) {
-    const rel = maybeProxy.slice(proxyPrefix.length);
-    if (!rel.startsWith("stream-proxy")) {
-      return `${baseDirUrl}${rel}`;
+  if (baseDirUrl) {
+    for (const host of STREAM_PROXY_HOSTS) {
+      const proxyPrefix = `${host}/api/`;
+      if (maybeProxy.startsWith(proxyPrefix)) {
+        const rel = maybeProxy.slice(proxyPrefix.length);
+        if (!rel.startsWith("stream-proxy")) {
+          return `${baseDirUrl}${rel}`;
+        }
+      }
     }
   }
   return maybeProxy;
@@ -1553,6 +1569,7 @@ function playHlsViaStreamProxy(
   fallbackCopyUrl,
   token,
   onFallbackMpd = null,
+  proxyIndex = 0,
 ) {
   if (token !== state.mpdPlayToken) return;
   if (!window.Hls || !window.Hls.isSupported() || !el.mainVideoPlayer) {
@@ -1586,7 +1603,7 @@ function playHlsViaStreamProxy(
       } else if (queryString) {
         finalUpstream = appendQueryToSegment(unwrapped, queryString);
       }
-      const transportUrl = buildStreamProxyUrl(finalUpstream);
+      const transportUrl = buildStreamProxyUrl(finalUpstream, proxyIndex);
       if (transportUrl !== rawUrl) {
         xhr.open("GET", transportUrl, true);
       }
@@ -1595,7 +1612,7 @@ function playHlsViaStreamProxy(
 
   state.hlsInstance = hls;
   el.mainVideoPlayer.style.display = "block";
-  hls.loadSource(buildStreamProxyUrl(hlsUrl));
+  hls.loadSource(buildStreamProxyUrl(hlsUrl, proxyIndex));
   hls.attachMedia(el.mainVideoPlayer);
 
   hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
@@ -1627,6 +1644,26 @@ function playHlsViaStreamProxy(
         hls.startLoad();
       } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
         hls.recoverMediaError();
+      } else if (proxyIndex + 1 < STREAM_PROXY_HOSTS.length) {
+        fallbackTriggered = true;
+        console.warn(
+          `HLS proxy ${STREAM_PROXY_HOSTS[proxyIndex]} failed, trying ${STREAM_PROXY_HOSTS[proxyIndex + 1]}`,
+        );
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (state.hlsInstance === hls) state.hlsInstance = null;
+        playHlsViaStreamProxy(
+          hlsUrl,
+          baseDirUrl,
+          queryString,
+          fallbackCopyUrl,
+          token,
+          onFallbackMpd,
+          proxyIndex + 1,
+        );
       } else if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
         onFallbackMpd();
@@ -1641,7 +1678,7 @@ function playHlsViaStreamProxy(
   });
 }
 
-async function playProxiedMpdStream(rawMpdUrl) {
+async function playProxiedMpdStream(rawMpdUrl, proxyIndex = 0) {
   const token = ++state.mpdPlayToken;
   await destroyActivePlayers();
   if (token !== state.mpdPlayToken) return;
@@ -1689,12 +1726,12 @@ async function playProxiedMpdStream(rawMpdUrl) {
           } else if (queryString) {
             modified = appendQueryToSegment(unwrapped, queryString);
           }
-          return buildStreamProxyUrl(modified);
+          return buildStreamProxyUrl(modified, proxyIndex);
         });
       });
 
       el.mainVideoPlayer.style.display = "block";
-      await player.load(buildStreamProxyUrl(rawMpdUrl));
+      await player.load(buildStreamProxyUrl(rawMpdUrl, proxyIndex));
       if (token !== state.mpdPlayToken) return;
 
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
@@ -1719,7 +1756,7 @@ async function playProxiedMpdStream(rawMpdUrl) {
       el.mainVideoPlayer.play().catch(() => {});
       return;
     } catch (shakaErr) {
-      console.warn("Shaka proxied MPD fallback failed:", shakaErr);
+      console.warn(`Shaka proxied MPD failed on ${STREAM_PROXY_HOSTS[proxyIndex]}:`, shakaErr);
       if (token !== state.mpdPlayToken) return;
       if (state.shakaInstance) {
         try {
@@ -1728,6 +1765,10 @@ async function playProxiedMpdStream(rawMpdUrl) {
           // ignore
         }
         state.shakaInstance = null;
+      }
+      if (proxyIndex + 1 < STREAM_PROXY_HOSTS.length) {
+        await playProxiedMpdStream(rawMpdUrl, proxyIndex + 1);
+        return;
       }
     }
   }
@@ -1805,7 +1846,10 @@ async function startStreamPlayback() {
     }
 
     if (el.mainVideoPlayer && el.mainVideoPlayer.canPlayType("application/vnd.apple.mpegurl")) {
-      el.mainVideoPlayer.src = buildStreamProxyUrl(streamUrl);
+      if (state.activePlayback) {
+        state.activePlayback.nativeProxyIndex = 0;
+      }
+      el.mainVideoPlayer.src = buildStreamProxyUrl(streamUrl, 0);
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
       return;
@@ -1833,6 +1877,20 @@ async function startStreamPlayback() {
 if (el.mainVideoPlayer) {
   el.mainVideoPlayer.addEventListener("error", () => {
     if (state.activePlayback?.streamUrl && el.mainVideoPlayer.getAttribute("src")) {
+      if (/\.m3u8(\?|#|$)/i.test(state.activePlayback.streamUrl)) {
+        const nextIdx = (state.activePlayback.nativeProxyIndex ?? 0) + 1;
+        if (
+          !state.hlsInstance &&
+          !state.shakaInstance &&
+          nextIdx < STREAM_PROXY_HOSTS.length
+        ) {
+          state.activePlayback.nativeProxyIndex = nextIdx;
+          el.mainVideoPlayer.src = buildStreamProxyUrl(state.activePlayback.streamUrl, nextIdx);
+          el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
+          el.mainVideoPlayer.play().catch(() => {});
+          return;
+        }
+      }
       const mpdFallbackUrl = state.activePlayback?.mpdFallbackUrl;
       if (mpdFallbackUrl && /\.m3u8(\?|#|$)/i.test(state.activePlayback.streamUrl)) {
         console.warn("Native .m3u8 playback failed, falling back to .mpd:", mpdFallbackUrl);
