@@ -175,6 +175,13 @@ async function apiGet(endpoint, timeoutMs = 25000) {
   }
 }
 
+function normalizeStreamUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s) || s.startsWith("/")) return s;
+  return `https://${s.replace(/^\/+/, "")}`;
+}
+
 // Fetch plain-text or JSON video URL from /url1/get-video-url
 async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
   const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
@@ -201,17 +208,73 @@ async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
     if (raw.startsWith("{") || raw.startsWith("[")) {
       try {
         const parsed = JSON.parse(raw);
-        return parsed?.data?.url || parsed?.data?.videoUrl || parsed?.videoUrl || parsed?.url || "";
+        return normalizeStreamUrl(
+          parsed?.data?.url ||
+            parsed?.data?.videoUrl ||
+            parsed?.video_url ||
+            parsed?.videoUrl ||
+            parsed?.url ||
+            "",
+        );
       } catch {
         return "";
       }
     }
 
-    if (/^https?:\/\//i.test(raw) || raw.startsWith("/stream/")) {
-      return raw;
+    if (/^https?:\/\//i.test(raw) || raw.startsWith("/stream/") || raw.includes(".cloudfront.net/")) {
+      return normalizeStreamUrl(raw);
     }
 
     return "";
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+// Fetch video_url and optional clearKeys from /url2/video
+async function fetchUrl2VideoPayload(batchId, scheduleId, subjectId, timeoutMs = 25000) {
+  const params = new URLSearchParams();
+  if (batchId) params.set("batchId", batchId);
+  if (scheduleId) params.set("scheduleId", scheduleId);
+  if (subjectId) params.set("subjectId", subjectId);
+
+  const url = `${API_BASE}/url2/video?${params.toString()}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort("timeout");
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      headers: { accept: "application/json, text/plain, */*" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+
+    const data = await res.json();
+    const videoUrl = normalizeStreamUrl(
+      data?.video_url ||
+        data?.videoUrl ||
+        data?.url ||
+        data?.data?.video_url ||
+        data?.data?.url ||
+        "",
+    );
+    const clearKeys =
+      data?.clearKeys &&
+      typeof data.clearKeys === "object" &&
+      Object.keys(data.clearKeys).length > 0
+        ? data.clearKeys
+        : null;
+
+    if (!videoUrl) throw new Error("Empty video_url from /url2/video");
+    return { url: videoUrl, clearKeys };
   } catch (err) {
     clearTimeout(timer);
     throw err;
@@ -1730,6 +1793,16 @@ function playHlsViaStreamProxy(
         onFallbackMpd();
         return;
       }
+      if (state.activePlayback?.altStreamUrl) {
+        fallbackTriggered = true;
+        const nextUrl = state.activePlayback.altStreamUrl;
+        state.activePlayback.altStreamUrl = "";
+        state.activePlayback.clearKeys = null;
+        state.activePlayback.streamUrl = nextUrl;
+        state.activePlayback.mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(nextUrl) ? nextUrl : "";
+        startStreamPlayback();
+        return;
+      }
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         fallbackCopyUrl || hlsUrl,
@@ -1747,6 +1820,14 @@ function playHlsViaStreamProxy(
       } else if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
         onFallbackMpd();
+      } else if (state.activePlayback?.altStreamUrl) {
+        fallbackTriggered = true;
+        const nextUrl = state.activePlayback.altStreamUrl;
+        state.activePlayback.altStreamUrl = "";
+        state.activePlayback.clearKeys = null;
+        state.activePlayback.streamUrl = nextUrl;
+        state.activePlayback.mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(nextUrl) ? nextUrl : "";
+        startStreamPlayback();
       } else {
         if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
         showUnplayableOverlay(
@@ -1758,7 +1839,12 @@ function playHlsViaStreamProxy(
   });
 }
 
-async function playProxiedMpdStream(rawMpdUrl, proxyIndex = null, triedCount = 1) {
+async function playProxiedMpdStream(
+  rawMpdUrl,
+  proxyIndex = null,
+  triedCount = 1,
+  clearKeys = state.activePlayback?.clearKeys || null,
+) {
   const token = ++state.mpdPlayToken;
   await destroyActivePlayers();
   if (token !== state.mpdPlayToken) return;
@@ -1795,6 +1881,10 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = null, triedCount = 1
       if (token !== state.mpdPlayToken) {
         await player.destroy().catch(() => {});
         return;
+      }
+
+      if (clearKeys && typeof clearKeys === "object" && Object.keys(clearKeys).length > 0) {
+        player.configure({ drm: { clearKeys } });
       }
 
       player.getNetworkingEngine().registerRequestFilter((_type, request) => {
@@ -1855,10 +1945,21 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = null, triedCount = 1
       if (triedCount < STREAM_PROXY_HOSTS.length) {
         const nextIdx = (proxyIndex + 1) % STREAM_PROXY_HOSTS.length;
         state.streamProxyIndex = nextIdx;
-        await playProxiedMpdStream(rawMpdUrl, nextIdx, triedCount + 1);
+        await playProxiedMpdStream(rawMpdUrl, nextIdx, triedCount + 1, clearKeys);
         return;
       }
     }
+  }
+
+  // If primary failed and an alternate stream URL from the other API exists, try it next
+  if (state.activePlayback?.altStreamUrl) {
+    const nextUrl = state.activePlayback.altStreamUrl;
+    state.activePlayback.altStreamUrl = "";
+    state.activePlayback.clearKeys = null;
+    state.activePlayback.streamUrl = nextUrl;
+    state.activePlayback.mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(nextUrl) ? nextUrl : "";
+    await startStreamPlayback();
+    return;
   }
 
   if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
@@ -1868,10 +1969,11 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = null, triedCount = 1
   );
 }
 
-// Video Player logic using /url1/get-video-url: .m3u8 primary, .mpd fallback
+// Video Player logic: .m3u8 primary, .mpd fallback (or Shaka ClearKey .mpd directly when clearKeys exist)
 async function startStreamPlayback() {
   const streamUrl = state.activePlayback?.streamUrl;
   const mpdFallbackUrl = state.activePlayback?.mpdFallbackUrl || "";
+  const clearKeys = state.activePlayback?.clearKeys || null;
 
   hideUnplayableOverlay();
 
@@ -1880,8 +1982,11 @@ async function startStreamPlayback() {
 
   if (!streamUrl) return;
 
-  // If URL is still .mpd directly without .m3u8, convert to .m3u8 primary and keep .mpd as fallback
   if (/\.mpd(\?|#|$)/i.test(streamUrl)) {
+    if (clearKeys && Object.keys(clearKeys).length > 0) {
+      await playProxiedMpdStream(streamUrl, null, 1, clearKeys);
+      return;
+    }
     const m3u8PrimaryUrl = convertMpdToM3u8Url(streamUrl);
     if (state.activePlayback) {
       state.activePlayback.mpdFallbackUrl = streamUrl;
@@ -1997,6 +2102,15 @@ if (el.mainVideoPlayer) {
         playProxiedMpdStream(mpdFallbackUrl);
         return;
       }
+      if (state.activePlayback?.altStreamUrl) {
+        const nextUrl = state.activePlayback.altStreamUrl;
+        state.activePlayback.altStreamUrl = "";
+        state.activePlayback.clearKeys = null;
+        state.activePlayback.streamUrl = nextUrl;
+        state.activePlayback.mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(nextUrl) ? nextUrl : "";
+        startStreamPlayback();
+        return;
+      }
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       showUnplayableOverlay(
         state.activePlayback.streamUrl,
@@ -2063,16 +2177,45 @@ window.playVideoDirect = async function (
   }
 
   let streamUrl = "";
+  let altStreamUrl = "";
+  let clearKeys = null;
 
-  // 1. PRIMARY: Fetch lecture stream URL from /url1/get-video-url
-  try {
-    const primaryEndpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
-    streamUrl = await fetchVideoUrlText(primaryEndpoint, 25000);
-  } catch (primaryErr) {
-    console.warn("Primary /url1/get-video-url failed:", primaryErr);
+  // 1. PRIMARY: Fetch lecture stream URL from BOTH /url1/get-video-url and /url2/video in parallel.
+  // If either endpoint errors or returns empty, play whichever one succeeded.
+  const url1Endpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(batchId)}&childId=${encodeURIComponent(lectureId)}&subject_id=${encodeURIComponent(subjectId)}`;
+  const [url1Res, url2Res] = await Promise.allSettled([
+    fetchVideoUrlText(url1Endpoint, 25000),
+    fetchUrl2VideoPayload(batchId, lectureId, subjectId, 25000),
+  ]);
+
+  const url1Stream =
+    url1Res.status === "fulfilled" ? normalizeStreamUrl(url1Res.value) : "";
+  const url2Stream =
+    url2Res.status === "fulfilled" ? normalizeStreamUrl(url2Res.value?.url) : "";
+  const url2ClearKeys =
+    url2Res.status === "fulfilled" ? url2Res.value?.clearKeys || null : null;
+
+  if (url1Res.status === "rejected") {
+    console.warn("/url1/get-video-url failed:", url1Res.reason);
+  }
+  if (url2Res.status === "rejected") {
+    console.warn("/url2/video failed:", url2Res.reason);
   }
 
-  // 2. FALLBACK: Check schedule-details or lecture item metadata if primary failed
+  if (url2ClearKeys && url2Stream) {
+    // Prefer /url2/video when ClearKey DRM keys are returned for Shaka playback
+    streamUrl = url2Stream;
+    clearKeys = url2ClearKeys;
+    altStreamUrl = url1Stream && url1Stream !== url2Stream ? url1Stream : "";
+  } else if (url1Stream) {
+    streamUrl = url1Stream;
+    altStreamUrl = url2Stream && url2Stream !== url1Stream ? url2Stream : "";
+  } else if (url2Stream) {
+    streamUrl = url2Stream;
+    clearKeys = url2ClearKeys;
+  }
+
+  // 2. FALLBACK: Check schedule-details or lecture item metadata if both APIs failed
   if (!streamUrl) {
     const item = state.contentPagination.items.find(
       (i) =>
@@ -2080,7 +2223,9 @@ window.playVideoDirect = async function (
         (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
     );
 
-    const candidateFallback = fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "";
+    const candidateFallback = normalizeStreamUrl(
+      fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "",
+    );
     if (candidateFallback) {
       streamUrl = candidateFallback;
     } else if (batchId && subjectId && lectureId) {
@@ -2089,15 +2234,11 @@ window.playVideoDirect = async function (
           `/v1/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
           15000,
         );
-        streamUrl = detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "";
+        streamUrl = normalizeStreamUrl(detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "");
       } catch {
         // ignore fallback error
       }
     }
-  }
-
-  if (streamUrl) {
-    streamUrl = streamUrl.trim();
   }
 
   if (!streamUrl) {
@@ -2108,7 +2249,9 @@ window.playVideoDirect = async function (
     return;
   }
 
-  const mpdFallbackUrl = /\.mpd(\?|#|$)/i.test(streamUrl) ? streamUrl : "";
+  const isMpd = /\.mpd(\?|#|$)/i.test(streamUrl);
+  const useDirectMpdClearKey = isMpd && clearKeys && Object.keys(clearKeys).length > 0;
+  const mpdFallbackUrl = isMpd && !useDirectMpdClearKey ? streamUrl : "";
   const primaryStreamUrl = mpdFallbackUrl ? convertMpdToM3u8Url(streamUrl) : streamUrl;
 
   state.activePlayback = {
@@ -2118,6 +2261,8 @@ window.playVideoDirect = async function (
     duration,
     streamUrl: primaryStreamUrl,
     mpdFallbackUrl,
+    altStreamUrl,
+    clearKeys,
   };
 
   if (el.playerCopyUrlBtn) {
