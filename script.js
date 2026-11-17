@@ -39,6 +39,7 @@ const state = {
   mpdPlayToken: 0,
   currentSpeed: 1,
   activePlayback: null,
+  streamProxyIndex: 0,
   // Pagination & Content State
   contentPagination: {
     batchId: "",
@@ -1562,6 +1563,37 @@ async function destroyActivePlayers() {
   }
 }
 
+async function selectWorkingStreamProxy(targetUrl, startIdx = state.streamProxyIndex || 0) {
+  for (let offset = 0; offset < STREAM_PROXY_HOSTS.length; offset += 1) {
+    const idx = (startIdx + offset) % STREAM_PROXY_HOSTS.length;
+    const probeUrl = buildStreamProxyUrl(targetUrl, idx);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try {
+        controller.abort("timeout");
+      } catch {
+        controller.abort();
+      }
+    }, 4500);
+    try {
+      const res = await fetch(probeUrl, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        state.streamProxyIndex = idx;
+        return idx;
+      }
+      console.warn(`Stream proxy ${STREAM_PROXY_HOSTS[idx]} returned HTTP ${res.status}, switching...`);
+    } catch (err) {
+      clearTimeout(timer);
+      console.warn(`Stream proxy ${STREAM_PROXY_HOSTS[idx]} probe failed, switching...`, err?.message || err);
+    }
+  }
+  return startIdx % STREAM_PROXY_HOSTS.length;
+}
+
 function playHlsViaStreamProxy(
   hlsUrl,
   baseDirUrl,
@@ -1569,7 +1601,9 @@ function playHlsViaStreamProxy(
   fallbackCopyUrl,
   token,
   onFallbackMpd = null,
-  proxyIndex = 0,
+  proxyIndex = state.streamProxyIndex || 0,
+  triedCount = 1,
+  resumeTime = -1,
 ) {
   if (token !== state.mpdPlayToken) return;
   if (!window.Hls || !window.Hls.isSupported() || !el.mainVideoPlayer) {
@@ -1584,12 +1618,24 @@ function playHlsViaStreamProxy(
     return;
   }
 
-  let fatalRetries = 0;
+  let mediaRetries = 0;
   let fallbackTriggered = false;
+  const noRetryPolicy = {
+    maxTimeToFirstByteMs: 8000,
+    maxLoadTimeMs: 12000,
+    timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+  };
+
   const hls = new window.Hls({
     enableSoftwareAES: true,
     capLevelToPlayerSize: false,
     autoStartLoad: true,
+    startPosition: resumeTime > 0 ? resumeTime : -1,
+    manifestLoadPolicy: { default: noRetryPolicy },
+    playlistLoadPolicy: { default: noRetryPolicy },
+    keyLoadPolicy: { default: noRetryPolicy },
+    fragLoadPolicy: { default: noRetryPolicy },
     xhrSetup(xhr, rawUrl) {
       const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
       let finalUpstream = unwrapped;
@@ -1617,6 +1663,7 @@ function playHlsViaStreamProxy(
 
   hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
     if (token !== state.mpdPlayToken) return;
+    state.streamProxyIndex = proxyIndex;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
     if (el.playerQualitySelect) {
       el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
@@ -1636,34 +1683,67 @@ function playHlsViaStreamProxy(
     }
   });
 
+  const switchToNextProxy = () => {
+    fallbackTriggered = true;
+    const nextIdx = (proxyIndex + 1) % STREAM_PROXY_HOSTS.length;
+    const savedPos =
+      el.mainVideoPlayer && Number.isFinite(el.mainVideoPlayer.currentTime)
+        ? el.mainVideoPlayer.currentTime
+        : -1;
+    console.warn(
+      `HLS proxy ${STREAM_PROXY_HOSTS[proxyIndex]} failed, switching to ${STREAM_PROXY_HOSTS[nextIdx]}`,
+    );
+    state.streamProxyIndex = nextIdx;
+    try {
+      hls.destroy();
+    } catch {
+      // ignore
+    }
+    if (state.hlsInstance === hls) state.hlsInstance = null;
+    playHlsViaStreamProxy(
+      hlsUrl,
+      baseDirUrl,
+      queryString,
+      fallbackCopyUrl,
+      token,
+      onFallbackMpd,
+      nextIdx,
+      triedCount + 1,
+      savedPos,
+    );
+  };
+
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
     if (token !== state.mpdPlayToken || fallbackTriggered) return;
-    if (data.fatal) {
-      fatalRetries += 1;
-      if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-        hls.startLoad();
-      } else if (fatalRetries <= 1 && data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-        hls.recoverMediaError();
-      } else if (proxyIndex + 1 < STREAM_PROXY_HOSTS.length) {
+
+    const isNetworkErr = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
+    const httpCode = data?.response?.code;
+    const isProxyHttpFailure = isNetworkErr && (httpCode === 0 || httpCode === 429 || httpCode >= 500);
+
+    if (isNetworkErr && (data.fatal || isProxyHttpFailure)) {
+      if (triedCount < STREAM_PROXY_HOSTS.length) {
+        switchToNextProxy();
+        return;
+      }
+      if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
-        console.warn(
-          `HLS proxy ${STREAM_PROXY_HOSTS[proxyIndex]} failed, trying ${STREAM_PROXY_HOSTS[proxyIndex + 1]}`,
-        );
-        try {
-          hls.destroy();
-        } catch {
-          // ignore
-        }
-        if (state.hlsInstance === hls) state.hlsInstance = null;
-        playHlsViaStreamProxy(
-          hlsUrl,
-          baseDirUrl,
-          queryString,
-          fallbackCopyUrl,
-          token,
-          onFallbackMpd,
-          proxyIndex + 1,
-        );
+        onFallbackMpd();
+        return;
+      }
+      if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+      showUnplayableOverlay(
+        fallbackCopyUrl || hlsUrl,
+        "Unable to play this proxied stream in the browser. Copy the URL below to open it in VLC, MX Player, or 1DM.",
+      );
+      return;
+    }
+
+    if (data.fatal) {
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 1) {
+        mediaRetries += 1;
+        hls.recoverMediaError();
+      } else if (triedCount < STREAM_PROXY_HOSTS.length) {
+        switchToNextProxy();
       } else if (typeof onFallbackMpd === "function") {
         fallbackTriggered = true;
         onFallbackMpd();
@@ -1678,7 +1758,7 @@ function playHlsViaStreamProxy(
   });
 }
 
-async function playProxiedMpdStream(rawMpdUrl, proxyIndex = 0) {
+async function playProxiedMpdStream(rawMpdUrl, proxyIndex = null, triedCount = 1) {
   const token = ++state.mpdPlayToken;
   await destroyActivePlayers();
   if (token !== state.mpdPlayToken) return;
@@ -1696,6 +1776,11 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = 0) {
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
     showUnplayableOverlay(rawMpdUrl, "Invalid stream URL format. Copy the URL below.");
     return;
+  }
+
+  if (proxyIndex === null) {
+    proxyIndex = await selectWorkingStreamProxy(rawMpdUrl);
+    if (token !== state.mpdPlayToken) return;
   }
 
   // Play DASH .mpd directly via Shaka Player + stream-proxy request filter (fallback for .m3u8)
@@ -1734,6 +1819,7 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = 0) {
       await player.load(buildStreamProxyUrl(rawMpdUrl, proxyIndex));
       if (token !== state.mpdPlayToken) return;
 
+      state.streamProxyIndex = proxyIndex;
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
       if (el.playerQualitySelect) {
         el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
@@ -1766,8 +1852,10 @@ async function playProxiedMpdStream(rawMpdUrl, proxyIndex = 0) {
         }
         state.shakaInstance = null;
       }
-      if (proxyIndex + 1 < STREAM_PROXY_HOSTS.length) {
-        await playProxiedMpdStream(rawMpdUrl, proxyIndex + 1);
+      if (triedCount < STREAM_PROXY_HOSTS.length) {
+        const nextIdx = (proxyIndex + 1) % STREAM_PROXY_HOSTS.length;
+        state.streamProxyIndex = nextIdx;
+        await playProxiedMpdStream(rawMpdUrl, nextIdx, triedCount + 1);
         return;
       }
     }
@@ -1834,6 +1922,8 @@ async function startStreamPlayback() {
 
     if (window.Hls && window.Hls.isSupported()) {
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "grid";
+      const workingProxyIdx = await selectWorkingStreamProxy(streamUrl);
+      if (playToken !== state.mpdPlayToken) return;
       playHlsViaStreamProxy(
         streamUrl,
         baseDirUrl,
@@ -1841,15 +1931,20 @@ async function startStreamPlayback() {
         streamUrl,
         playToken,
         triggerMpdFallback,
+        workingProxyIdx,
+        1,
       );
       return;
     }
 
     if (el.mainVideoPlayer && el.mainVideoPlayer.canPlayType("application/vnd.apple.mpegurl")) {
+      const workingProxyIdx = await selectWorkingStreamProxy(streamUrl);
+      if (playToken !== state.mpdPlayToken) return;
       if (state.activePlayback) {
-        state.activePlayback.nativeProxyIndex = 0;
+        state.activePlayback.nativeProxyIndex = workingProxyIdx;
+        state.activePlayback.nativeProxyTried = 1;
       }
-      el.mainVideoPlayer.src = buildStreamProxyUrl(streamUrl, 0);
+      el.mainVideoPlayer.src = buildStreamProxyUrl(streamUrl, workingProxyIdx);
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
       return;
@@ -1878,13 +1973,16 @@ if (el.mainVideoPlayer) {
   el.mainVideoPlayer.addEventListener("error", () => {
     if (state.activePlayback?.streamUrl && el.mainVideoPlayer.getAttribute("src")) {
       if (/\.m3u8(\?|#|$)/i.test(state.activePlayback.streamUrl)) {
-        const nextIdx = (state.activePlayback.nativeProxyIndex ?? 0) + 1;
+        const tried = state.activePlayback.nativeProxyTried ?? 1;
+        const nextIdx = ((state.activePlayback.nativeProxyIndex ?? 0) + 1) % STREAM_PROXY_HOSTS.length;
         if (
           !state.hlsInstance &&
           !state.shakaInstance &&
-          nextIdx < STREAM_PROXY_HOSTS.length
+          tried < STREAM_PROXY_HOSTS.length
         ) {
           state.activePlayback.nativeProxyIndex = nextIdx;
+          state.activePlayback.nativeProxyTried = tried + 1;
+          state.streamProxyIndex = nextIdx;
           el.mainVideoPlayer.src = buildStreamProxyUrl(state.activePlayback.streamUrl, nextIdx);
           el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
           el.mainVideoPlayer.play().catch(() => {});
