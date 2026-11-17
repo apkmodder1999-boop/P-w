@@ -14,23 +14,18 @@
       content="Free batches, lectures, notes and DPPs by Learn Topper."
     />
     <link rel="icon" type="image/jpeg" href="https://learntopper.in/logo.jpg" />
+    <link rel="preconnect" href="https://apipw.cc.cd" crossorigin />
+    <link rel="preconnect" href="https://rarestudy.github.io" crossorigin />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link rel="dns-prefetch" href="https://static.pw.live" />
     <link rel="stylesheet" href="./style.css" />
-    <!-- Lightweight HLS & MPEG-DASH (Shaka) player support -->
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js"></script>
-    <!-- KaTeX for math/chemistry rendering in DPP Quizzes -->
-    <link
-      rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
-    />
-    <script
-      defer
-      src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
-    ></script>
-    <script
-      defer
-      src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
-    ></script>
+    <script>
+      try {
+        if (localStorage.getItem("pw_static_theme") === "light") {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <!-- Top Navigation Header -->
@@ -305,153 +300,6 @@
             </button>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- DPP Quiz Mode Selection Modal -->
-    <div
-      id="quizModeModal"
-      class="modal-backdrop"
-      style="display: none"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div class="quiz-mode-card">
-        <div class="modal-header">
-          <div>
-            <h3 class="modal-title" style="padding-right:0;">Select a Mode</h3>
-            <p id="quizModeSubtitle" class="quiz-mode-subtitle"></p>
-          </div>
-          <button
-            id="closeQuizModeBtn"
-            class="modal-close-btn"
-            aria-label="Close Mode Selector"
-            type="button"
-          >
-            ✕
-          </button>
-        </div>
-        <div class="quiz-mode-list">
-          <button type="button" id="startPracticeModeBtn" class="quiz-mode-option mode-practice">
-            <div class="quiz-mode-text">
-              <div class="quiz-mode-title">Practice Mode</div>
-              <div class="quiz-mode-desc">
-                Get instant answers and solutions at question level
-              </div>
-            </div>
-            <span class="quiz-mode-arrow">›</span>
-          </button>
-          <button type="button" id="startQuizModeBtn" class="quiz-mode-option mode-quiz">
-            <div class="quiz-mode-text">
-              <div class="quiz-mode-title">Quiz Mode</div>
-              <div class="quiz-mode-desc">
-                Complete in the given time and get answers after DPP submission
-              </div>
-            </div>
-            <span class="quiz-mode-arrow">›</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- DPP Quiz Player Fullscreen Overlay -->
-    <div
-      id="quizPlayerOverlay"
-      class="quiz-overlay"
-      style="display: none"
-      role="dialog"
-      aria-modal="true"
-    >
-      <header class="quiz-topbar">
-        <div class="quiz-topbar-inner">
-          <div class="quiz-topbar-left">
-            <button
-              id="quizBackBtn"
-              class="icon-btn"
-              type="button"
-              aria-label="Exit Quiz"
-              title="Exit Quiz"
-            >
-              ‹
-            </button>
-            <div class="quiz-timer-pill" id="quizTimerText">00:00:00</div>
-          </div>
-          <div class="quiz-topbar-right">
-            <button
-              id="quizThemeBtn"
-              class="icon-btn"
-              type="button"
-              aria-label="Toggle Theme"
-              title="Toggle Theme"
-            >
-              ◐
-            </button>
-            <select id="quizLangSelect" class="quiz-lang-select" aria-label="Language">
-              <option value="en">English</option>
-            </select>
-            <button id="quizSubmitBtn" class="btn btn-submit-dpp" type="button">
-              Submit DPP
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main id="quizBodyContainer" class="quiz-body-container">
-        <!-- Rendered dynamically by script.js -->
-      </main>
-
-      <footer id="quizBottomBar" class="quiz-bottombar">
-        <div class="quiz-bottombar-inner">
-          <div class="quiz-bottom-left">
-            <button id="quizClearBtn" class="btn btn-secondary" type="button">Clear</button>
-            <button id="quizPaletteBtn" class="btn btn-secondary" type="button">
-              ⊞ Palette
-            </button>
-            <button
-              id="quizBookmarkBtn"
-              class="icon-btn"
-              type="button"
-              aria-label="Bookmark Question"
-              title="Bookmark Question"
-            >
-              ☆
-            </button>
-          </div>
-          <div class="quiz-bottom-right">
-            <button id="quizPrevBtn" class="btn btn-secondary" type="button">‹</button>
-            <button id="quizNextBtn" class="btn btn-submit-dpp" type="button">Next ›</button>
-          </div>
-        </div>
-      </footer>
-    </div>
-
-    <!-- DPP Quiz Question Palette Modal -->
-    <div
-      id="quizPaletteModal"
-      class="modal-backdrop"
-      style="display: none; z-index: 140"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div class="quiz-palette-card">
-        <div class="modal-header">
-          <h3 class="modal-title">Question Palette</h3>
-          <button
-            id="closeQuizPaletteBtn"
-            class="modal-close-btn"
-            aria-label="Close Palette"
-            type="button"
-          >
-            ✕
-          </button>
-        </div>
-        <div class="quiz-palette-legend">
-          <span><i class="dot dot-answered"></i> Answered</span>
-          <span><i class="dot dot-bookmark"></i> Bookmarked</span>
-          <span><i class="dot dot-current"></i> Current</span>
-          <span><i class="dot dot-unanswered"></i> Unanswered</span>
-        </div>
-        <div id="quizPaletteGrid" class="quiz-palette-grid"></div>
       </div>
     </div>
 
