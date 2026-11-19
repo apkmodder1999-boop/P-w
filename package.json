@@ -3,9 +3,10 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "vite",
+    "dev": "node server.ts",
     "build": "vite build",
-    "preview": "vite preview"
+    "start": "NODE_ENV=production node server.ts",
+    "preview": "NODE_ENV=production node server.ts"
   },
   "devDependencies": {
     "vite": "^5.4.0"
