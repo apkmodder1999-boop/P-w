@@ -20,6 +20,7 @@ const STREAM_PROXY_HOSTS = [
 ];
 const BATCH_PAGE_SIZE = 48;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
+const PREFERRED_QUALITY_KEY = "pw_preferred_quality";
 const BATCH_IDB_NAME = "pw_portal_cache";
 const BATCH_IDB_STORE = "kv";
 const BATCH_IDB_KEY = "batches_v1";
@@ -157,6 +158,7 @@ const state = {
   proxyVerified: false,
   proxyCooldownUntil: [0, 0, 0, 0],
   subjectSlugToId: {},
+  qualityMode: { type: "single" },
   // Pagination & Content State
   contentPagination: {
     batchId: "",
@@ -1930,6 +1932,114 @@ function advanceToNextPlaybackStep(token) {
   runPlaybackStep(nextIdx, token);
 }
 
+function getSavedPreferredQuality() {
+  try {
+    const raw = localStorage.getItem(PREFERRED_QUALITY_KEY);
+    if (!raw || raw === "auto" || raw === "-1") return "auto";
+    const num = parseInt(raw, 10);
+    return Number.isFinite(num) && num > 0 ? num : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function savePreferredQuality(pref) {
+  try {
+    localStorage.setItem(
+      PREFERRED_QUALITY_KEY,
+      pref === "auto" || pref === -1 || pref === "-1" ? "auto" : String(pref),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatBitrateShort(bps) {
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  if (bps >= 1000000) return `${(bps / 1000000).toFixed(1)} Mbps`;
+  return `${Math.round(bps / 1000)} kbps`;
+}
+
+function updateAutoQualityLabel(height) {
+  if (!el.playerQualitySelect) return;
+  const autoOpt = el.playerQualitySelect.querySelector('option[value="-1"]');
+  if (!autoOpt) return;
+  autoOpt.textContent = height && height > 0 ? `Auto (${height}p)` : "Auto";
+}
+
+function updateSingleSourceQualityLabel(suffix = "Original") {
+  if (!el.playerQualitySelect) return;
+  const h = el.mainVideoPlayer?.videoHeight || 0;
+  const label = h > 0 ? `${h}p (${suffix})` : suffix === "Native" ? "Auto / Native" : "Auto";
+  el.playerQualitySelect.innerHTML = `<option value="-1">${label}</option>`;
+  el.playerQualitySelect.value = "-1";
+}
+
+function pickPreferredQualityEntry(entries, preferredHeight) {
+  if (preferredHeight === "auto" || !Number.isFinite(preferredHeight) || !entries.length) {
+    return null;
+  }
+  const exact = entries.find((e) => e.height === preferredHeight);
+  if (exact) return exact;
+  // Pick closest available resolution (preferring <= preferredHeight when close)
+  let best = entries[0];
+  let bestDiff = Math.abs((best.height || 0) - preferredHeight);
+  for (const e of entries) {
+    const diff = Math.abs((e.height || 0) - preferredHeight);
+    if (diff < bestDiff) {
+      best = e;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+function renderQualitySelectOptions(entries, selectedValue = "-1") {
+  if (!el.playerQualitySelect) return;
+  el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
+  entries.forEach((entry) => {
+    const opt = document.createElement("option");
+    opt.value = String(entry.value);
+    opt.dataset.height = entry.height ? String(entry.height) : "";
+    opt.textContent = entry.label;
+    el.playerQualitySelect.appendChild(opt);
+  });
+  el.playerQualitySelect.value = String(selectedValue);
+}
+
+function buildHlsQualityEntries(levels) {
+  if (!Array.isArray(levels) || levels.length === 0) return [];
+  const raw = levels
+    .map((lvl, idx) => ({
+      idx,
+      height: Number(lvl?.height || 0),
+      bitrate: Number(lvl?.bitrate || 0),
+    }))
+    .filter((lvl) => lvl.height > 0 || lvl.bitrate > 0);
+
+  if (raw.length === 0) return [];
+
+  raw.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+
+  const heightCounts = new Map();
+  raw.forEach((r) => {
+    if (r.height > 0) {
+      heightCounts.set(r.height, (heightCounts.get(r.height) || 0) + 1);
+    }
+  });
+
+  return raw.map((r) => {
+    const br = formatBitrateShort(r.bitrate);
+    let label = "";
+    if (r.height > 0) {
+      label = (heightCounts.get(r.height) || 0) > 1 && br ? `${r.height}p (${br})` : `${r.height}p`;
+    } else {
+      label = br || `Level ${r.idx + 1}`;
+    }
+    return { value: r.idx, height: r.height, bitrate: r.bitrate, label };
+  });
+}
+
 function playHlsStep(
   hlsUrl,
   copyUrl,
@@ -2036,9 +2146,17 @@ function playHlsStep(
 
   const hls = new window.Hls(hlsConfig);
 
+  const syncSingleVideoResolution = () => {
+    if (token !== state.mpdPlayToken) return;
+    if (state.qualityMode?.type === "single") {
+      updateSingleSourceQualityLabel("Original");
+    }
+  };
+
   const hideSpinnerOnceReady = () => {
     if (token !== state.mpdPlayToken) return;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+    syncSingleVideoResolution();
     if (el.mainVideoPlayer) {
       el.mainVideoPlayer.removeEventListener("loadeddata", hideSpinnerOnceReady);
       el.mainVideoPlayer.removeEventListener("canplay", hideSpinnerOnceReady);
@@ -2051,14 +2169,19 @@ function playHlsStep(
       el.mainVideoPlayer.removeEventListener("loadeddata", hideSpinnerOnceReady);
       el.mainVideoPlayer.removeEventListener("canplay", hideSpinnerOnceReady);
       el.mainVideoPlayer.removeEventListener("playing", hideSpinnerOnceReady);
+      el.mainVideoPlayer.removeEventListener("loadedmetadata", syncSingleVideoResolution);
+      el.mainVideoPlayer.removeEventListener("resize", syncSingleVideoResolution);
     }
   };
 
   state.hlsInstance = hls;
+  state.qualityMode = { type: "single" };
   el.mainVideoPlayer.style.display = "block";
   el.mainVideoPlayer.addEventListener("loadeddata", hideSpinnerOnceReady);
   el.mainVideoPlayer.addEventListener("canplay", hideSpinnerOnceReady);
   el.mainVideoPlayer.addEventListener("playing", hideSpinnerOnceReady);
+  el.mainVideoPlayer.addEventListener("loadedmetadata", syncSingleVideoResolution);
+  el.mainVideoPlayer.addEventListener("resize", syncSingleVideoResolution);
   hls.loadSource(useProxy ? buildStreamProxyUrl(hlsUrl, proxyIndex) : hlsUrl);
   hls.attachMedia(el.mainVideoPlayer);
 
@@ -2068,21 +2191,64 @@ function playHlsStep(
       state.streamProxyIndex = proxyIndex;
       state.proxyVerified = true;
     }
-    if (el.playerQualitySelect) {
-      el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
-      if (data.levels && data.levels.length > 0) {
-        data.levels.forEach((lvl, idx) => {
-          const label = lvl.height ? `${lvl.height}p` : `${Math.round(lvl.bitrate / 1000)}k`;
-          const opt = document.createElement("option");
-          opt.value = idx;
-          opt.textContent = label;
-          el.playerQualitySelect.appendChild(opt);
-        });
+
+    const entries = buildHlsQualityEntries(data.levels || []);
+    const cfVariantMatch = !isBuiltInBunnyProxy
+      ? hlsUrl.match(/\/hls\/(\d{3,4})\/main\.m3u8/i)
+      : null;
+
+    if (entries.length > 1) {
+      state.qualityMode = { type: "hls", entries };
+      const pref = getSavedPreferredQuality();
+      const matched = pickPreferredQualityEntry(entries, pref);
+      renderQualitySelectOptions(entries, matched ? matched.value : "-1");
+      if (matched) {
+        hls.currentLevel = matched.value;
       }
+    } else if (cfVariantMatch && bucketRootUrl) {
+      const currentHeight = parseInt(cfVariantMatch[1], 10);
+      const renditionHeights = Array.from(new Set([720, 480, 360, 240, currentHeight])).sort(
+        (a, b) => b - a,
+      );
+      const cfEntries = renditionHeights.map((h) => ({
+        value: `cf:${h}`,
+        height: h,
+        label: `${h}p`,
+        url: `${bucketRootUrl}hls/${h}/main.m3u8${queryString}`,
+      }));
+      state.qualityMode = {
+        type: "hls-cloudfront-rendition",
+        entries: cfEntries,
+        useProxy,
+        proxyIndex,
+        copyUrl,
+        longFragTimeout,
+        masterUrl: `${bucketRootUrl}master.m3u8${queryString}`,
+      };
+      renderQualitySelectOptions(cfEntries, `cf:${currentHeight}`);
+      updateAutoQualityLabel(currentHeight);
+    } else if (entries.length === 1 && entries[0].height > 0) {
+      state.qualityMode = { type: "single" };
+      if (el.playerQualitySelect) {
+        el.playerQualitySelect.innerHTML = `<option value="-1">${entries[0].height}p (Original)</option>`;
+        el.playerQualitySelect.value = "-1";
+      }
+    } else {
+      state.qualityMode = { type: "single" };
+      updateSingleSourceQualityLabel("Original");
     }
+
     if (el.mainVideoPlayer) {
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
+    }
+  });
+
+  hls.on(window.Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+    if (token !== state.mpdPlayToken) return;
+    const lvl = hls.levels?.[data?.level];
+    if (lvl?.height && state.qualityMode?.type === "hls") {
+      updateAutoQualityLabel(lvl.height);
     }
   });
 
@@ -2235,21 +2401,53 @@ async function playShakaStep(
       state.proxyVerified = true;
     }
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
-    if (el.playerQualitySelect) {
-      el.playerQualitySelect.innerHTML = '<option value="-1">Auto</option>';
-      const seenHeights = new Set();
-      player
-        .getVariantTracks()
-        .filter((t) => t.height)
-        .sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
-        .forEach((t) => {
-          if (seenHeights.has(t.height)) return;
-          seenHeights.add(t.height);
-          const opt = document.createElement("option");
-          opt.value = String(t.height);
-          opt.textContent = `${t.height}p`;
-          el.playerQualitySelect.appendChild(opt);
+    const seenHeights = new Set();
+    const shakaEntries = [];
+    player
+      .getVariantTracks()
+      .filter((t) => t.height)
+      .sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
+      .forEach((t) => {
+        if (seenHeights.has(t.height)) return;
+        seenHeights.add(t.height);
+        shakaEntries.push({
+          value: t.height,
+          height: t.height,
+          label: `${t.height}p`,
         });
+      });
+
+    if (shakaEntries.length > 1) {
+      state.qualityMode = { type: "shaka", entries: shakaEntries };
+      const pref = getSavedPreferredQuality();
+      const matched = pickPreferredQualityEntry(shakaEntries, pref);
+      renderQualitySelectOptions(shakaEntries, matched ? matched.value : "-1");
+      if (matched) {
+        const candidates = player
+          .getVariantTracks()
+          .filter((t) => t.height === matched.height)
+          .sort((a, b) => b.bandwidth - a.bandwidth);
+        if (candidates[0]) {
+          player.configure({ abr: { enabled: false } });
+          player.selectVariantTrack(candidates[0], true);
+        }
+      }
+      const syncActiveShakaTrack = () => {
+        if (token !== state.mpdPlayToken) return;
+        const active = player.getVariantTracks().find((t) => t.active && t.height);
+        if (active?.height) updateAutoQualityLabel(active.height);
+      };
+      syncActiveShakaTrack();
+      player.addEventListener("adaptation", syncActiveShakaTrack);
+    } else if (shakaEntries.length === 1) {
+      state.qualityMode = { type: "single" };
+      if (el.playerQualitySelect) {
+        el.playerQualitySelect.innerHTML = `<option value="-1">${shakaEntries[0].height}p (Original)</option>`;
+        el.playerQualitySelect.value = "-1";
+      }
+    } else {
+      state.qualityMode = { type: "single" };
+      updateSingleSourceQualityLabel("Original");
     }
 
     el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
@@ -2353,8 +2551,47 @@ async function playDashJsStep(rawMpdUrl, token, proxyIndex = pickInitialProxyInd
       state.streamProxyIndex = proxyIndex;
       state.proxyVerified = true;
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+
+      const bitrates = typeof player.getBitrateInfoListFor === "function"
+        ? player.getBitrateInfoListFor("video") || []
+        : [];
+      const dashEntries = bitrates
+        .map((info) => ({
+          value: info.qualityIndex,
+          height: Number(info.height || 0),
+          bitrate: Number(info.bitrate || 0),
+          label: info.height
+            ? `${info.height}p`
+            : formatBitrateShort(info.bitrate) || `Quality ${info.qualityIndex + 1}`,
+        }))
+        .sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+
+      if (dashEntries.length > 1) {
+        state.qualityMode = { type: "dash", entries: dashEntries };
+        const pref = getSavedPreferredQuality();
+        const matched = pickPreferredQualityEntry(dashEntries, pref);
+        renderQualitySelectOptions(dashEntries, matched ? matched.value : "-1");
+        if (matched) {
+          player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+          player.setQualityFor("video", matched.value);
+        }
+      } else {
+        state.qualityMode = { type: "single" };
+        updateSingleSourceQualityLabel("Original");
+      }
+
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
+    });
+    player.on(ev.QUALITY_CHANGE_RENDERED, (e) => {
+      if (token !== state.mpdPlayToken || e?.mediaType !== "video") return;
+      const list = typeof player.getBitrateInfoListFor === "function"
+        ? player.getBitrateInfoListFor("video") || []
+        : [];
+      const active = list[e.newQuality];
+      if (active?.height && state.qualityMode?.type === "dash") {
+        updateAutoQualityLabel(active.height);
+      }
     });
     player.on(ev.ERROR, () => failStep());
 
@@ -2384,10 +2621,9 @@ function playNativeDirectStep(streamUrl, token, timeoutMs = 6500) {
     el.mainVideoPlayer.removeEventListener("canplay", onReady);
     el.mainVideoPlayer.removeEventListener("error", onError);
     if (ok) {
+      state.qualityMode = { type: "single" };
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
-      if (el.playerQualitySelect) {
-        el.playerQualitySelect.innerHTML = '<option value="-1">Auto / Native</option>';
-      }
+      updateSingleSourceQualityLabel("Native");
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
     } else {
@@ -2752,12 +2988,56 @@ window.playVideoDirect = async function (
   runPlaybackStep(0);
 };
 
-// Quality change event
+// Quality change event (supports HLS multi-level, CloudFront renditions, Shaka, Dash.js)
 if (el.playerQualitySelect) {
   el.playerQualitySelect.addEventListener("change", (e) => {
-    const val = parseInt(e.target.value, 10);
+    const rawVal = String(e.target.value || "-1");
+    const selectedOpt = e.target.selectedOptions?.[0];
+    const selectedHeight = parseInt(selectedOpt?.dataset?.height || "", 10);
+
+    if (rawVal === "-1") {
+      savePreferredQuality("auto");
+    } else if (Number.isFinite(selectedHeight) && selectedHeight > 0) {
+      savePreferredQuality(selectedHeight);
+    }
+
+    const mode = state.qualityMode || { type: "single" };
+
+    if (mode.type === "hls-cloudfront-rendition") {
+      const targetUrl =
+        rawVal === "-1"
+          ? mode.masterUrl
+          : mode.entries?.find((entry) => String(entry.value) === rawVal)?.url;
+      if (targetUrl) {
+        const resumePos =
+          el.mainVideoPlayer && Number.isFinite(el.mainVideoPlayer.currentTime)
+            ? el.mainVideoPlayer.currentTime
+            : -1;
+        const token = ++state.mpdPlayToken;
+        if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "grid";
+        destroyActivePlayers().then(() => {
+          if (token !== state.mpdPlayToken) return;
+          playHlsStep(
+            targetUrl,
+            mode.copyUrl || targetUrl,
+            token,
+            Boolean(mode.useProxy),
+            mode.proxyIndex ?? pickInitialProxyIndex(),
+            1,
+            resumePos,
+            Boolean(mode.longFragTimeout),
+          );
+        });
+      }
+      return;
+    }
+
+    const val = parseInt(rawVal, 10);
     if (state.hlsInstance) {
       state.hlsInstance.currentLevel = val;
+      if (val === -1) {
+        state.hlsInstance.loadLevel = -1;
+      }
     } else if (state.shakaInstance) {
       if (val === -1) {
         state.shakaInstance.configure({ abr: { enabled: true } });
@@ -2770,6 +3050,17 @@ if (el.playerQualitySelect) {
           state.shakaInstance.configure({ abr: { enabled: false } });
           state.shakaInstance.selectVariantTrack(candidates[0], true);
         }
+      }
+    } else if (state.dashInstance) {
+      if (val === -1) {
+        state.dashInstance.updateSettings({
+          streaming: { abr: { autoSwitchBitrate: { video: true } } },
+        });
+      } else {
+        state.dashInstance.updateSettings({
+          streaming: { abr: { autoSwitchBitrate: { video: false } } },
+        });
+        state.dashInstance.setQualityFor("video", val);
       }
     }
   });
