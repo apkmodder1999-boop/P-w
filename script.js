@@ -1829,15 +1829,6 @@ function buildPlaybackSteps(sources) {
         clearKeys: null,
         longFragTimeout,
       });
-      if (/nextstudy-streamapi\.ai\.studio/i.test(raw)) {
-        pushStep({
-          engine: "hls-proxy",
-          url: raw,
-          copyUrl: raw,
-          clearKeys: null,
-          longFragTimeout,
-        });
-      }
       return;
     }
 
