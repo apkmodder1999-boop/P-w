@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,29 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
 };
+
+interface QualityProfile {
+  height: number;
+  width: number;
+  bandwidth: number;
+  videoBitrate: string;
+  maxrate: string;
+  bufsize: string;
+  passthrough?: boolean;
+}
+
+const BUNNY_QUALITY_PROFILES: QualityProfile[] = [
+  { height: 1080, width: 1920, bandwidth: 2500000, videoBitrate: "2100k", maxrate: "2600k", bufsize: "5200k" },
+  { height: 720, width: 1280, bandwidth: 1400000, videoBitrate: "1100k", maxrate: "1450k", bufsize: "2900k" },
+  { height: 480, width: 854, bandwidth: 850000, videoBitrate: "700k", maxrate: "900k", bufsize: "1800k", passthrough: true },
+  { height: 360, width: 640, bandwidth: 500000, videoBitrate: "420k", maxrate: "560k", bufsize: "1120k" },
+  { height: 240, width: 426, bandwidth: 290000, videoBitrate: "240k", maxrate: "320k", bufsize: "640k" },
+  { height: 144, width: 256, bandwidth: 170000, videoBitrate: "130k", maxrate: "180k", bufsize: "360k" },
+];
+
+const QUALITY_BY_HEIGHT = new Map<number, QualityProfile>(
+  BUNNY_QUALITY_PROFILES.map((p) => [p.height, p]),
+);
 
 function setCorsHeaders(res: http.ServerResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -65,16 +89,36 @@ function isBunnyOrTestwaveHost(hostname: string): boolean {
   return h.includes("testwave.cc") || h.includes("bunny-cdn");
 }
 
-function buildProxyHref(targetUrl: string, explicitReferer: string): string {
+function buildProxyHref(targetUrl: string, explicitReferer: string, qualityParam = ""): string {
   const params = new URLSearchParams();
   params.set("url", targetUrl);
   if (explicitReferer) {
     params.set("referer", explicitReferer);
   }
+  if (qualityParam) {
+    params.set("q", qualityParam);
+  }
   return `/api/bunny-proxy?${params.toString()}`;
 }
 
-function rewriteM3u8Playlist(playlistText: string, baseUrl: string, explicitReferer: string): string {
+function buildMasterM3u8Playlist(sourceUrl: string, explicitReferer: string): string {
+  const lines = ["#EXTM3U", "#EXT-X-VERSION:3"];
+  for (const profile of BUNNY_QUALITY_PROFILES) {
+    const qVal = profile.passthrough ? "original" : String(profile.height);
+    lines.push(
+      `#EXT-X-STREAM-INF:BANDWIDTH=${profile.bandwidth},RESOLUTION=${profile.width}x${profile.height},NAME="${profile.height}p"`,
+    );
+    lines.push(buildProxyHref(sourceUrl, explicitReferer, qVal));
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function rewriteM3u8Playlist(
+  playlistText: string,
+  baseUrl: string,
+  explicitReferer: string,
+  qualityParam: string,
+): string {
   return playlistText
     .split(/\r?\n/)
     .map((line) => {
@@ -87,7 +131,7 @@ function rewriteM3u8Playlist(playlistText: string, baseUrl: string, explicitRefe
           return line.replace(/URI="([^"]+)"/g, (_match, rawUri: string) => {
             try {
               const abs = new URL(rawUri, baseUrl).toString();
-              return `URI="${buildProxyHref(abs, explicitReferer)}"`;
+              return `URI="${buildProxyHref(abs, explicitReferer, qualityParam)}"`;
             } catch {
               return `URI="${rawUri}"`;
             }
@@ -98,12 +142,103 @@ function rewriteM3u8Playlist(playlistText: string, baseUrl: string, explicitRefe
 
       try {
         const abs = new URL(trimmed, baseUrl).toString();
-        return buildProxyHref(abs, explicitReferer);
+        return buildProxyHref(abs, explicitReferer, qualityParam);
       } catch {
         return line;
       }
     })
     .join("\n");
+}
+
+async function streamTranscodedMpegTs(
+  upstreamBody: import("node:stream/web").ReadableStream,
+  profile: QualityProfile,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  abortUpstream: () => void,
+) {
+  const ffArgs = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-fflags",
+    "+genpts+discardcorrupt",
+    "-i",
+    "pipe:0",
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a:0?",
+    "-vf",
+    `scale=-2:${profile.height}`,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-tune",
+    "zerolatency",
+    "-threads",
+    "2",
+    "-b:v",
+    profile.videoBitrate,
+    "-maxrate",
+    profile.maxrate,
+    "-bufsize",
+    profile.bufsize,
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "copy",
+    "-copyts",
+    "-muxdelay",
+    "0",
+    "-f",
+    "mpegts",
+    "pipe:1",
+  ];
+
+  const ff = spawn("ffmpeg", ffArgs, { stdio: ["pipe", "pipe", "pipe"] });
+  let closed = false;
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    abortUpstream();
+    try {
+      if (!ff.killed) ff.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  };
+
+  req.on("close", cleanup);
+  ff.stdin.on("error", () => {
+    // Expected EPIPE if client disconnects or ffmpeg closes stdin early
+  });
+  ff.stderr.on("data", () => {
+    // Drain stderr so ffmpeg never blocks on pipe buffer
+  });
+
+  res.writeHead(200, {
+    "Content-Type": "video/mp2t",
+    "Cache-Control": "no-store",
+  });
+
+  const nodeUpstream = Readable.fromWeb(upstreamBody);
+
+  const feedPromise = pipeline(nodeUpstream, ff.stdin).catch(() => {
+    // Ignore abort/EPIPE on client cancel
+  });
+  const outPromise = pipeline(ff.stdout, res).catch(() => {
+    // Ignore premature close when browser cancels/seeks
+  });
+
+  try {
+    await Promise.all([feedPromise, outPromise]);
+  } finally {
+    req.off("close", cleanup);
+    cleanup();
+  }
 }
 
 async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerResponse, reqUrl: URL) {
@@ -123,6 +258,23 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
 
   const rawTarget = (reqUrl.searchParams.get("url") || "").trim();
   const explicitReferer = (reqUrl.searchParams.get("referer") || "").trim();
+  const wantMaster = reqUrl.searchParams.get("master") === "1";
+  const rawQuality = (reqUrl.searchParams.get("q") || "").trim().toLowerCase();
+
+  let targetProfile: QualityProfile | null = null;
+  let normalizedQualityParam = "";
+  if (rawQuality && rawQuality !== "original") {
+    const parsedHeight = parseInt(rawQuality, 10);
+    const matched = QUALITY_BY_HEIGHT.get(parsedHeight);
+    if (matched && !matched.passthrough) {
+      targetProfile = matched;
+      normalizedQualityParam = String(matched.height);
+    } else if (matched?.passthrough) {
+      normalizedQualityParam = "original";
+    }
+  } else if (rawQuality === "original") {
+    normalizedQualityParam = "original";
+  }
 
   if (!rawTarget) {
     res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
@@ -175,7 +327,8 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
     }
   }
 
-  if (typeof req.headers.range === "string" && req.headers.range) {
+  // Only forward Range header on passthrough (transcoded stream must decode from chunk start)
+  if (!targetProfile && typeof req.headers.range === "string" && req.headers.range) {
     upstreamHeaders.set("Range", req.headers.range);
   }
 
@@ -209,8 +362,12 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
     if (upstreamRes.ok && looksLikePlaylist && req.method === "GET") {
       const text = await upstreamRes.text();
       if (text.trimStart().startsWith("#EXTM3U")) {
-        const rewritten = rewriteM3u8Playlist(text, finalUrl, explicitReferer);
-        const bodyBuf = Buffer.from(rewritten, "utf-8");
+        const isAlreadyMaster = text.includes("#EXT-X-STREAM-INF");
+        const bodyText =
+          wantMaster && !isAlreadyMaster
+            ? buildMasterM3u8Playlist(finalUrl, explicitReferer)
+            : rewriteM3u8Playlist(text, finalUrl, explicitReferer, normalizedQualityParam);
+        const bodyBuf = Buffer.from(bodyText, "utf-8");
         res.writeHead(200, {
           "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
           "Content-Length": String(bodyBuf.byteLength),
@@ -226,6 +383,17 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
         "Content-Length": String(fallbackBuf.byteLength),
       });
       res.end(fallbackBuf);
+      return;
+    }
+
+    if (upstreamRes.ok && targetProfile && req.method === "GET" && upstreamRes.body) {
+      await streamTranscodedMpegTs(
+        upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
+        targetProfile,
+        req,
+        res,
+        abortUpstream,
+      );
       return;
     }
 
@@ -257,11 +425,19 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
 
-    const nodeStream = Readable.fromWeb(upstreamRes.body as unknown as import("node:stream/web").ReadableStream);
+    const nodeStream = Readable.fromWeb(
+      upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
+    );
     await pipeline(nodeStream, res);
   } catch (err: unknown) {
-    const errName = err && typeof err === "object" && "name" in err ? String((err as { name?: string }).name) : "";
-    const errCode = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code) : "";
+    const errName =
+      err && typeof err === "object" && "name" in err
+        ? String((err as { name?: string }).name)
+        : "";
+    const errCode =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code?: string }).code)
+        : "";
     if (errName === "AbortError" || errCode === "ERR_STREAM_PREMATURE_CLOSE" || res.writableEnded) {
       return;
     }
@@ -312,8 +488,9 @@ function serveStaticDist(req: http.IncomingMessage, res: http.ServerResponse, re
 }
 
 async function startServer() {
-  let viteMiddlewares: ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void) | null =
-    null;
+  let viteMiddlewares:
+    | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
+    | null = null;
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import("vite");
@@ -344,7 +521,9 @@ async function startServer() {
   });
 
   server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT} (${IS_PROD ? "production" : "development"})`);
+    console.log(
+      `Server listening on http://0.0.0.0:${PORT} (${IS_PROD ? "production" : "development"})`,
+    );
   });
 }
 

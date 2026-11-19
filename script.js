@@ -1598,7 +1598,7 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
 function buildBunnyProxyUrl(targetUrl) {
   if (!targetUrl) return "";
   if (targetUrl.includes("/api/bunny-proxy?")) return targetUrl;
-  return `${BUNNY_PROXY_BASE}${encodeURIComponent(targetUrl)}`;
+  return `${BUNNY_PROXY_BASE}${encodeURIComponent(targetUrl)}&master=1`;
 }
 
 function getStreamProxyBase(proxyIndex = 0) {
@@ -2080,7 +2080,7 @@ function playHlsStep(
   };
   const fragPolicy = {
     maxTimeToFirstByteMs: longFragTimeout ? 30000 : 7000,
-    maxLoadTimeMs: longFragTimeout ? 60000 : 11000,
+    maxLoadTimeMs: isBuiltInBunnyProxy ? 120000 : longFragTimeout ? 60000 : 11000,
     timeoutRetry: { maxNumRetry: longFragTimeout ? 2 : 0, retryDelayMs: 1000, maxRetryDelayMs: 3000 },
     errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
   };
@@ -2198,12 +2198,22 @@ function playHlsStep(
       : null;
 
     if (entries.length > 1) {
-      state.qualityMode = { type: "hls", entries };
+      state.qualityMode = { type: "hls", entries, isBuiltInBunnyProxy };
       const pref = getSavedPreferredQuality();
       const matched = pickPreferredQualityEntry(entries, pref);
       renderQualitySelectOptions(entries, matched ? matched.value : "-1");
       if (matched) {
+        hls.autoLevelCapping = -1;
         hls.currentLevel = matched.value;
+      } else if (isBuiltInBunnyProxy) {
+        // On Auto, prefer the instant zero-transcode 480p passthrough variant
+        const passthroughEntry = entries.find((e) => e.height === 480);
+        if (passthroughEntry) {
+          hls.startLevel = passthroughEntry.value;
+          hls.autoLevelCapping = passthroughEntry.value;
+          hls.nextLevel = passthroughEntry.value;
+          updateAutoQualityLabel(passthroughEntry.height);
+        }
       }
     } else if (cfVariantMatch && bucketRootUrl) {
       const currentHeight = parseInt(cfVariantMatch[1], 10);
@@ -3034,9 +3044,18 @@ if (el.playerQualitySelect) {
 
     const val = parseInt(rawVal, 10);
     if (state.hlsInstance) {
-      state.hlsInstance.currentLevel = val;
       if (val === -1) {
+        if (mode.isBuiltInBunnyProxy) {
+          const passthroughEntry = mode.entries?.find((entry) => entry.height === 480);
+          state.hlsInstance.autoLevelCapping = passthroughEntry ? passthroughEntry.value : -1;
+        } else {
+          state.hlsInstance.autoLevelCapping = -1;
+        }
+        state.hlsInstance.currentLevel = -1;
         state.hlsInstance.loadLevel = -1;
+      } else {
+        state.hlsInstance.autoLevelCapping = -1;
+        state.hlsInstance.currentLevel = val;
       }
     } else if (state.shakaInstance) {
       if (val === -1) {
