@@ -8,6 +8,9 @@ const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
+const NEXTSTUDY_STREAM_API = "https://nextstudy-streamapi.ai.studio/master.m3u8";
+const NOVEX_STREAM_API =
+  "https://novex-stream-relay-direct-seamless-video-playback.ai.studio/api/stream-url";
 const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt1.workers.dev",
   "https://stream.lrnt2.workers.dev",
@@ -1804,6 +1807,40 @@ function buildPlaybackSteps(sources) {
     const raw = normalizeStreamUrl(src?.url);
     if (!raw) return;
     const clearKeys = src?.clearKeys || null;
+    const isDirectStreamApi =
+      Boolean(src?.directHlsOnly) ||
+      /nextstudy-streamapi\.ai\.studio|novex-stream-relay-direct-seamless-video-playback\.ai\.studio/i.test(
+        raw,
+      );
+
+    if (isDirectStreamApi) {
+      const longFragTimeout = Boolean(src?.longFragTimeout ?? true);
+      pushStep({
+        engine: "hls-direct",
+        url: raw,
+        copyUrl: raw,
+        clearKeys: null,
+        longFragTimeout,
+      });
+      pushStep({
+        engine: "native-direct",
+        url: raw,
+        copyUrl: raw,
+        clearKeys: null,
+        longFragTimeout,
+      });
+      if (/nextstudy-streamapi\.ai\.studio/i.test(raw)) {
+        pushStep({
+          engine: "hls-proxy",
+          url: raw,
+          copyUrl: raw,
+          clearKeys: null,
+          longFragTimeout,
+        });
+      }
+      return;
+    }
+
     const isMpd = /\.mpd(\?|#|$)/i.test(raw);
     const isM3u8 = /\.m3u8(\?|#|$)/i.test(raw);
     const m3u8Url = isMpd ? convertMpdToM3u8Url(raw) : isM3u8 ? raw : "";
@@ -1828,6 +1865,50 @@ function buildPlaybackSteps(sources) {
   return steps;
 }
 
+async function fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs = 15000) {
+  const params = new URLSearchParams();
+  if (batchId) params.set("batchId", batchId);
+  if (subjectId) params.set("subjectId", subjectId);
+  if (lectureId) params.set("lectureId", lectureId);
+
+  const url = `${NOVEX_STREAM_API}?${params.toString()}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort("timeout");
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data || data.success === false) {
+      throw new Error(data?.message || "Novex relay returned unsuccessful response");
+    }
+    const hlsUrl = normalizeStreamUrl(
+      data.streamUrl || data.hlsStreamUrl || data.smartStreamUrl || data.directPlayableUrl || "",
+    );
+    const mp4Url = normalizeStreamUrl(data.mp4StreamUrl || "");
+    if (!hlsUrl && !mp4Url) {
+      throw new Error("Novex relay returned no playable stream URL");
+    }
+    return { hlsUrl, mp4Url };
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
 function advanceToNextPlaybackStep(token) {
   if (token !== state.mpdPlayToken || !state.activePlayback) return;
   const nextIdx = (state.activePlayback.stepIndex ?? 0) + 1;
@@ -1842,6 +1923,7 @@ function playHlsStep(
   proxyIndex = pickInitialProxyIndex(),
   triedCount = 1,
   resumeTime = -1,
+  longFragTimeout = false,
 ) {
   if (token !== state.mpdPlayToken) return;
   if (!window.Hls || !window.Hls.isSupported() || !el.mainVideoPlayer) {
@@ -1863,33 +1945,49 @@ function playHlsStep(
 
   let mediaRetries = 0;
   let stepExited = false;
-  const noRetryPolicy = {
-    maxTimeToFirstByteMs: 7000,
-    maxLoadTimeMs: 11000,
+  const manifestPolicy = {
+    maxTimeToFirstByteMs: longFragTimeout ? 12000 : 7000,
+    maxLoadTimeMs: longFragTimeout ? 18000 : 11000,
     timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+  };
+  const fragPolicy = {
+    maxTimeToFirstByteMs: longFragTimeout ? 25000 : 7000,
+    maxLoadTimeMs: longFragTimeout ? 45000 : 11000,
+    timeoutRetry: { maxNumRetry: longFragTimeout ? 1 : 0, retryDelayMs: 1000, maxRetryDelayMs: 2000 },
     errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
   };
 
   const hls = new window.Hls({
     enableSoftwareAES: true,
+    enableWorker: true,
+    lowLatencyMode: false,
     capLevelToPlayerSize: false,
     autoStartLoad: true,
     startPosition: resumeTime > 0 ? resumeTime : -1,
-    manifestLoadPolicy: { default: noRetryPolicy },
-    playlistLoadPolicy: { default: noRetryPolicy },
-    keyLoadPolicy: { default: noRetryPolicy },
-    fragLoadPolicy: { default: noRetryPolicy },
+    manifestLoadPolicy: { default: manifestPolicy },
+    playlistLoadPolicy: { default: manifestPolicy },
+    keyLoadPolicy: { default: manifestPolicy },
+    fragLoadPolicy: { default: fragPolicy },
     xhrSetup(xhr, rawUrl) {
+      xhr.withCredentials = false;
       const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
+      const isSignedCloudFrontQuery = /Signature=|Key-Pair-Id=|Policy=/i.test(queryString);
       let finalUpstream = unwrapped;
       if (unwrapped.includes("get-hls-key")) {
-        finalUpstream = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, queryString);
+        finalUpstream = appendQueryToSegment(
+          `${bucketRootUrl}hls/enc.key`,
+          isSignedCloudFrontQuery ? queryString : "",
+        );
       } else if (
         unwrapped.includes("enc.key") &&
         (!bucketRootUrl || !unwrapped.startsWith(bucketRootUrl))
       ) {
-        finalUpstream = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, queryString);
-      } else if (queryString) {
+        finalUpstream = appendQueryToSegment(
+          `${bucketRootUrl}hls/enc.key`,
+          isSignedCloudFrontQuery ? queryString : "",
+        );
+      } else if (isSignedCloudFrontQuery) {
         finalUpstream = appendQueryToSegment(unwrapped, queryString);
       }
       const transportUrl = useProxy ? buildStreamProxyUrl(finalUpstream, proxyIndex) : finalUpstream;
@@ -1949,7 +2047,7 @@ function playHlsStep(
       // ignore
     }
     if (state.hlsInstance === hls) state.hlsInstance = null;
-    playHlsStep(hlsUrl, copyUrl, token, true, nextIdx, triedCount + 1, savedPos);
+    playHlsStep(hlsUrl, copyUrl, token, true, nextIdx, triedCount + 1, savedPos, longFragTimeout);
   };
 
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
@@ -2212,7 +2310,7 @@ async function playDashJsStep(rawMpdUrl, clearKeys, token, proxyIndex = pickInit
   }
 }
 
-function playNativeDirectStep(streamUrl, token) {
+function playNativeDirectStep(streamUrl, token, timeoutMs = 6500) {
   if (token !== state.mpdPlayToken || !el.mainVideoPlayer) {
     advanceToNextPlaybackStep(token);
     return;
@@ -2247,7 +2345,7 @@ function playNativeDirectStep(streamUrl, token) {
   el.mainVideoPlayer.addEventListener("loadedmetadata", onReady, { once: true });
   el.mainVideoPlayer.addEventListener("canplay", onReady, { once: true });
   el.mainVideoPlayer.addEventListener("error", onError, { once: true });
-  state.nativeFallbackTimer = setTimeout(() => finish(false), 6500);
+  state.nativeFallbackTimer = setTimeout(() => finish(false), timeoutMs);
   el.mainVideoPlayer.src = streamUrl;
 }
 
@@ -2270,7 +2368,9 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
   playback.stepIndex = stepIndex;
   const step = steps[stepIndex];
   playback.currentStepEngine = step.engine;
-  playback.streamUrl = step.copyUrl || step.url;
+  if (step.copyUrl || step.url) {
+    playback.streamUrl = step.copyUrl || step.url;
+  }
 
   hideUnplayableOverlay();
   if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
@@ -2279,6 +2379,55 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
 
   await destroyActivePlayers();
   if (token !== state.mpdPlayToken) return;
+
+  if (step.engine === "novex-relay") {
+    try {
+      const resolved = await fetchNovexStreamPayload(
+        step.batchId,
+        step.subjectId,
+        step.lectureId,
+        15000,
+      );
+      if (token !== state.mpdPlayToken) return;
+      const injected = [];
+      if (resolved.hlsUrl) {
+        injected.push({
+          engine: "hls-direct",
+          url: resolved.hlsUrl,
+          copyUrl: resolved.hlsUrl,
+          clearKeys: null,
+          longFragTimeout: true,
+        });
+        injected.push({
+          engine: "native-direct",
+          url: resolved.hlsUrl,
+          copyUrl: resolved.hlsUrl,
+          clearKeys: null,
+          longFragTimeout: true,
+        });
+      }
+      if (resolved.mp4Url) {
+        injected.push({
+          engine: "native-direct",
+          url: resolved.mp4Url,
+          copyUrl: resolved.hlsUrl || resolved.mp4Url,
+          clearKeys: null,
+          longFragTimeout: true,
+        });
+      }
+      const uniqueInjected = injected.filter(
+        (inj) => !steps.some((existing) => existing.engine === inj.engine && existing.url === inj.url),
+      );
+      if (uniqueInjected.length > 0) {
+        steps.splice(stepIndex + 1, 0, ...uniqueInjected);
+      }
+    } catch (err) {
+      console.warn("Novex stream relay fallback failed:", err);
+      if (token !== state.mpdPlayToken) return;
+    }
+    advanceToNextPlaybackStep(token);
+    return;
+  }
 
   if (step.engine === "hls-proxy" || step.engine === "hls-direct") {
     const hlsLoaded = await ensureHlsLoaded();
@@ -2294,6 +2443,8 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
       step.engine === "hls-proxy",
       pickInitialProxyIndex(),
       1,
+      -1,
+      Boolean(step.longFragTimeout),
     );
   } else if (step.engine === "shaka-proxy" || step.engine === "shaka-direct") {
     await playShakaStep(
@@ -2307,7 +2458,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
   } else if (step.engine === "dashjs-proxy") {
     await playDashJsStep(step.url, step.clearKeys || null, token, pickInitialProxyIndex());
   } else if (step.engine === "native-direct") {
-    playNativeDirectStep(step.url, token);
+    playNativeDirectStep(step.url, token, step.longFragTimeout ? 12000 : 6500);
   } else {
     advanceToNextPlaybackStep(token);
   }
@@ -2410,7 +2561,7 @@ window.playVideoDirect = async function (
     candidateSources.push({ url: url2Stream, clearKeys: url2ClearKeys });
   }
 
-  // 2. FALLBACK: Check schedule-details or lecture item metadata if both APIs failed
+  // 2. FALLBACK: Check lecture item metadata if both APIs failed (do NOT call schedule-details for video)
   if (candidateSources.length === 0) {
     const item = state.contentPagination.items.find(
       (i) =>
@@ -2423,18 +2574,21 @@ window.playVideoDirect = async function (
     );
     if (candidateFallback) {
       candidateSources.push({ url: candidateFallback, clearKeys: null });
-    } else if (batchId && subjectId && lectureId) {
-      try {
-        const detRes = await apiGet(
-          `/v1/batches/${batchId}/subject/${encodeURIComponent(subjectId)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
-          15000,
-        );
-        const detUrl = normalizeStreamUrl(detRes?.data?.url || detRes?.data?.videoDetails?.videoUrl || "");
-        if (detUrl) candidateSources.push({ url: detUrl, clearKeys: null });
-      } catch {
-        // ignore fallback error
-      }
     }
+  }
+
+  // 3. STREAM API FALLBACK: Append nextstudy-streamapi .m3u8 endpoint whenever batchId & scheduleId exist
+  if (batchId && lectureId) {
+    const streamParams = new URLSearchParams();
+    streamParams.set("batchId", batchId);
+    if (subjectId) streamParams.set("subjectId", subjectId);
+    streamParams.set("scheduleId", lectureId);
+    candidateSources.push({
+      url: `${NEXTSTUDY_STREAM_API}?${streamParams.toString()}`,
+      clearKeys: null,
+      directHlsOnly: true,
+      longFragTimeout: true,
+    });
   }
 
   if (candidateSources.length === 0) {
@@ -2446,6 +2600,18 @@ window.playVideoDirect = async function (
   }
 
   const steps = buildPlaybackSteps(candidateSources);
+  // 4. BUNNY CDN RELAY FALLBACK (lazy: only fetched if all earlier steps fail)
+  if (batchId && lectureId) {
+    steps.push({
+      engine: "novex-relay",
+      batchId,
+      subjectId,
+      lectureId,
+      url: "",
+      copyUrl: candidateSources[0]?.url || "",
+      clearKeys: null,
+    });
+  }
   const primaryCopyUrl = candidateSources[0].url;
 
   state.activePlayback = {
