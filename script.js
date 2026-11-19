@@ -1817,7 +1817,7 @@ function buildPlaybackSteps(sources) {
 
     // Raw Bunny CDN / Testwave URLs (.docx/.pdf) require Referer: https://vidcloud.eu.org/.
     // Route directly through our built-in /api/bunny-proxy worker so raw Bunny CDN streams play natively.
-    if (/bunny-cdn|testwave\.cc/i.test(raw)) {
+    if (/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(raw)) {
       const proxiedBunny = buildBunnyProxyUrl(raw);
       pushStep({
         engine: "hls-direct",
@@ -1931,22 +1931,18 @@ async function fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs 
     if (!data || data.success === false) {
       throw new Error(data?.message || "Novex relay returned unsuccessful response");
     }
+    // Only extract the raw upstream CDN URL (Bunny/Testwave or CloudFront) — never Novex's /stream/ relay URL
     const rawBunnyUrl = normalizeStreamUrl(
       data.rawTestwaveUrl || data.bunnyStreamUrl || data.actualStreamUrl || "",
     );
-    const hlsUrl = normalizeStreamUrl(
-      data.streamUrl || data.hlsStreamUrl || data.smartStreamUrl || data.directPlayableUrl || "",
-    );
-    const mp4Url = normalizeStreamUrl(data.mp4StreamUrl || "");
-    if (!rawBunnyUrl && !hlsUrl && !mp4Url) {
-      throw new Error("Novex relay returned no playable stream URL");
+    if (!rawBunnyUrl || /novex-stream-relay-direct-seamless-video-playback\.ai\.studio/i.test(rawBunnyUrl)) {
+      throw new Error("Stream resolver returned no raw CDN URL");
     }
     return {
       rawBunnyUrl,
-      hlsUrl,
-      mp4Url,
       details: data.details || null,
-      isTestwaveOrBunny: Boolean(data.isTestwaveOrBunny),
+      isTestwaveOrBunny:
+        Boolean(data.isTestwaveOrBunny) || /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawBunnyUrl),
     };
   } catch (err) {
     clearTimeout(timer);
@@ -1959,7 +1955,7 @@ function getNovexCacheKey(batchId, subjectId, lectureId) {
 }
 
 function warmBunnyProxyPlaylist(rawBunnyUrl) {
-  if (!rawBunnyUrl || !/bunny-cdn|testwave\.cc/i.test(rawBunnyUrl)) return;
+  if (!rawBunnyUrl || !/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawBunnyUrl)) return;
   try {
     // Calling master=1 triggers server-side background prefetch of the .docx into memory cache
     fetch(buildBunnyProxyUrl(rawBunnyUrl), {
@@ -2171,14 +2167,14 @@ function playHlsStep(
   const manifestPolicy = {
     maxTimeToFirstByteMs: longFragTimeout ? 25000 : 7000,
     maxLoadTimeMs: longFragTimeout ? 30000 : 11000,
-    timeoutRetry: { maxNumRetry: longFragTimeout ? 1 : 0, retryDelayMs: 1000, maxRetryDelayMs: 2000 },
-    errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    timeoutRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : longFragTimeout ? 1 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
+    errorRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
   };
   const fragPolicy = {
     maxTimeToFirstByteMs: longFragTimeout ? 30000 : 7000,
     maxLoadTimeMs: isBuiltInBunnyProxy ? 120000 : longFragTimeout ? 60000 : 11000,
     timeoutRetry: { maxNumRetry: longFragTimeout ? 2 : 0, retryDelayMs: 1000, maxRetryDelayMs: 3000 },
-    errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    errorRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : 0, retryDelayMs: 1000, maxRetryDelayMs: 3000 },
   };
 
   const hlsConfig = {
@@ -2281,8 +2277,8 @@ function playHlsStep(
   el.mainVideoPlayer.addEventListener("playing", hideSpinnerOnceReady);
   el.mainVideoPlayer.addEventListener("loadedmetadata", syncSingleVideoResolution);
   el.mainVideoPlayer.addEventListener("resize", syncSingleVideoResolution);
-  hls.loadSource(useProxy ? buildStreamProxyUrl(hlsUrl, proxyIndex) : hlsUrl);
   hls.attachMedia(el.mainVideoPlayer);
+  hls.loadSource(useProxy ? buildStreamProxyUrl(hlsUrl, proxyIndex) : hlsUrl);
 
   hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
     if (token !== state.mpdPlayToken) return;
@@ -2404,6 +2400,7 @@ function playHlsStep(
     const isNetworkErr = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
     const httpCode = data?.response?.code;
     const isCriticalLoadError =
+      !isBuiltInBunnyProxy &&
       isNetworkErr &&
       (data.details === window.Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
         data.details === window.Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
@@ -2838,44 +2835,26 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
       }
 
       const injected = [];
-      // 1. Prefer playing the RAW Bunny CDN URL directly via our built-in /api/bunny-proxy worker
-      if (resolved.rawBunnyUrl && /bunny-cdn|testwave\.cc/i.test(resolved.rawBunnyUrl)) {
-        const proxiedBunny = buildBunnyProxyUrl(resolved.rawBunnyUrl);
-        injected.push({
-          engine: "hls-direct",
-          url: proxiedBunny,
-          copyUrl: resolved.rawBunnyUrl,
-          longFragTimeout: true,
-        });
-        injected.push({
-          engine: "native-direct",
-          url: proxiedBunny,
-          copyUrl: resolved.rawBunnyUrl,
-          longFragTimeout: true,
-        });
-      }
-      // 2. Backup: Novex relay streamUrl / mp4StreamUrl (if /api/bunny-proxy is unavailable)
-      if (resolved.hlsUrl) {
-        injected.push({
-          engine: "hls-direct",
-          url: resolved.hlsUrl,
-          copyUrl: resolved.rawBunnyUrl || resolved.hlsUrl,
-          longFragTimeout: true,
-        });
-        injected.push({
-          engine: "native-direct",
-          url: resolved.hlsUrl,
-          copyUrl: resolved.rawBunnyUrl || resolved.hlsUrl,
-          longFragTimeout: true,
-        });
-      }
-      if (resolved.mp4Url) {
-        injected.push({
-          engine: "native-direct",
-          url: resolved.mp4Url,
-          copyUrl: resolved.rawBunnyUrl || resolved.hlsUrl || resolved.mp4Url,
-          longFragTimeout: true,
-        });
+      // Always play the RAW upstream CDN URL (Bunny CDN via /api/bunny-proxy, or direct CloudFront)
+      // Never route video playback through Novex's /stream/*.m3u8 relay.
+      if (resolved.rawBunnyUrl) {
+        if (resolved.isTestwaveOrBunny || /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(resolved.rawBunnyUrl)) {
+          const proxiedBunny = buildBunnyProxyUrl(resolved.rawBunnyUrl);
+          injected.push({
+            engine: "hls-direct",
+            url: proxiedBunny,
+            copyUrl: resolved.rawBunnyUrl,
+            longFragTimeout: true,
+          });
+          injected.push({
+            engine: "native-direct",
+            url: proxiedBunny,
+            copyUrl: resolved.rawBunnyUrl,
+            longFragTimeout: true,
+          });
+        } else {
+          injected.push(...buildPlaybackSteps([{ url: resolved.rawBunnyUrl }]));
+        }
       }
       const uniqueInjected = injected.filter(
         (inj) => !steps.some((existing) => existing.engine === inj.engine && existing.url === inj.url),

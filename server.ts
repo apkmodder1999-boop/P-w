@@ -119,8 +119,15 @@ function fetchPlaylistWithCache(
   return p;
 }
 
-function setCorsHeaders(res: http.ServerResponse) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+function setCorsHeaders(req: http.IncomingMessage, res: http.ServerResponse) {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Vary", "Origin");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type, Accept, Origin");
   res.setHeader(
@@ -154,7 +161,7 @@ function isBlockedHostname(hostname: string): boolean {
 
 function isBunnyOrTestwaveHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  return h.includes("testwave.cc") || h.includes("bunny-cdn");
+  return h.includes("testwave.cc") || h.includes("bunny-cdn") || h.includes("b-cdn.net");
 }
 
 function buildProxyHref(targetUrl: string, explicitReferer: string, qualityParam = ""): string {
@@ -310,7 +317,7 @@ async function streamTranscodedMpegTs(
 }
 
 async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerResponse, reqUrl: URL) {
-  setCorsHeaders(res);
+  setCorsHeaders(req, res);
 
   if (req.method === "OPTIONS") {
     res.writeHead(204);
