@@ -51,6 +51,74 @@ const QUALITY_BY_HEIGHT = new Map<number, QualityProfile>(
   BUNNY_QUALITY_PROFILES.map((p) => [p.height, p]),
 );
 
+interface CachedPlaylist {
+  text: string;
+  finalUrl: string;
+  contentType: string;
+  status: number;
+  ts: number;
+}
+
+const PLAYLIST_CACHE_TTL_MS = 5 * 60 * 1000;
+const PLAYLIST_CACHE_MAX_ENTRIES = 200;
+const playlistCache = new Map<string, CachedPlaylist>();
+const inFlightPlaylistFetches = new Map<string, Promise<CachedPlaylist>>();
+
+function getCachedPlaylist(cacheKey: string): CachedPlaylist | null {
+  const entry = playlistCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > PLAYLIST_CACHE_TTL_MS) {
+    playlistCache.delete(cacheKey);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedPlaylist(cacheKey: string, entry: CachedPlaylist) {
+  if (playlistCache.size >= PLAYLIST_CACHE_MAX_ENTRIES) {
+    const oldestKey = playlistCache.keys().next().value;
+    if (oldestKey) playlistCache.delete(oldestKey);
+  }
+  playlistCache.set(cacheKey, entry);
+}
+
+function fetchPlaylistWithCache(
+  targetUrl: string,
+  headers: Headers,
+  cacheKey: string,
+): Promise<CachedPlaylist> {
+  const cached = getCachedPlaylist(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
+  const existing = inFlightPlaylistFetches.get(cacheKey);
+  if (existing) return existing;
+
+  const p = (async () => {
+    const res = await fetch(targetUrl, {
+      method: "GET",
+      headers,
+      redirect: "follow",
+    });
+    const text = await res.text();
+    const entry: CachedPlaylist = {
+      text,
+      finalUrl: res.url || targetUrl,
+      contentType: res.headers.get("content-type") || "text/plain; charset=utf-8",
+      status: res.status,
+      ts: Date.now(),
+    };
+    if (res.ok && text.trimStart().startsWith("#EXTM3U")) {
+      setCachedPlaylist(cacheKey, entry);
+    }
+    return entry;
+  })().finally(() => {
+    inFlightPlaylistFetches.delete(cacheKey);
+  });
+
+  inFlightPlaylistFetches.set(cacheKey, p);
+  return p;
+}
+
 function setCorsHeaders(res: http.ServerResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
@@ -327,6 +395,79 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
     }
   }
 
+  const pathnameLower = targetUrl.pathname.toLowerCase();
+  const urlLooksLikePlaylist =
+    pathnameLower.endsWith(".m3u8") || (isBunnyHost && pathnameLower.endsWith(".docx"));
+  const playlistCacheKey = `${targetUrl.toString()}::${appliedReferer}`;
+
+  // Fast path: Bunny .docx playlists are always single-variant HLS media playlists.
+  // Return the 6-quality master immediately (<1ms) while pre-warming the real .docx in background
+  // so the immediate variant playlist request (q=original) hits memory cache with zero extra round-trip.
+  if (wantMaster && req.method === "GET" && isBunnyHost && pathnameLower.endsWith(".docx")) {
+    fetchPlaylistWithCache(targetUrl.toString(), upstreamHeaders, playlistCacheKey).catch(() => {});
+    const masterBody = Buffer.from(
+      buildMasterM3u8Playlist(targetUrl.toString(), explicitReferer),
+      "utf-8",
+    );
+    res.writeHead(200, {
+      "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+      "Content-Length": String(masterBody.byteLength),
+      "Cache-Control": "no-store",
+    });
+    res.end(masterBody);
+    return;
+  }
+
+  // Serve media/variant playlists from cache or deduplicated in-flight fetch (0ms on cache hit)
+  if (req.method === "GET" && (urlLooksLikePlaylist || wantMaster)) {
+    try {
+      const entry = await fetchPlaylistWithCache(
+        targetUrl.toString(),
+        upstreamHeaders,
+        playlistCacheKey,
+      );
+      if (entry.status >= 200 && entry.status < 300 && entry.text.trimStart().startsWith("#EXTM3U")) {
+        const isAlreadyMaster = entry.text.includes("#EXT-X-STREAM-INF");
+        const bodyText =
+          wantMaster && !isAlreadyMaster
+            ? buildMasterM3u8Playlist(entry.finalUrl, explicitReferer)
+            : rewriteM3u8Playlist(
+                entry.text,
+                entry.finalUrl,
+                explicitReferer,
+                normalizedQualityParam,
+              );
+        const bodyBuf = Buffer.from(bodyText, "utf-8");
+        res.writeHead(200, {
+          "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+          "Content-Length": String(bodyBuf.byteLength),
+          "Cache-Control": "no-store",
+        });
+        res.end(bodyBuf);
+        return;
+      }
+
+      const fallbackBuf = Buffer.from(entry.text, "utf-8");
+      res.writeHead(entry.status, {
+        "Content-Type": entry.contentType,
+        "Content-Length": String(fallbackBuf.byteLength),
+      });
+      res.end(fallbackBuf);
+      return;
+    } catch (err: unknown) {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(
+          JSON.stringify({
+            error: "Upstream playlist request failed",
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+      return;
+    }
+  }
+
   // Only forward Range header on passthrough (transcoded stream must decode from chunk start)
   if (!targetProfile && typeof req.headers.range === "string" && req.headers.range) {
     upstreamHeaders.set("Range", req.headers.range);
@@ -352,16 +493,21 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
 
     const finalUrl = upstreamRes.url || targetUrl.toString();
     const upstreamCt = (upstreamRes.headers.get("content-type") || "").toLowerCase();
-    const pathnameLower = targetUrl.pathname.toLowerCase();
     const looksLikePlaylist =
       upstreamCt.includes("mpegurl") ||
       upstreamCt.includes("m3u8") ||
-      pathnameLower.endsWith(".m3u8") ||
-      (isBunnyHost && pathnameLower.endsWith(".docx"));
+      urlLooksLikePlaylist;
 
     if (upstreamRes.ok && looksLikePlaylist && req.method === "GET") {
       const text = await upstreamRes.text();
       if (text.trimStart().startsWith("#EXTM3U")) {
+        setCachedPlaylist(playlistCacheKey, {
+          text,
+          finalUrl,
+          contentType: upstreamRes.headers.get("content-type") || "application/vnd.apple.mpegurl",
+          status: upstreamRes.status,
+          ts: Date.now(),
+        });
         const isAlreadyMaster = text.includes("#EXT-X-STREAM-INF");
         const bodyText =
           wantMaster && !isAlreadyMaster
