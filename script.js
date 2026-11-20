@@ -12,8 +12,8 @@ const NOVEX_STREAM_API =
   "https://novex-stream-relay-direct-seamless-video-playback.ai.studio/api/stream-url";
 // Disabled until /url1/get-video-url endpoint is working again
 const ENABLE_URL1_ENDPOINT = false;
-// Built-in Bunny CDN worker route (replace with your Cloudflare Worker URL later when ready)
-const BUNNY_PROXY_BASE = "/api/bunny-proxy?url=";
+// Built-in Bunny CDN worker route (Cloudflare Pages Function + AI Studio Node server)
+const BUNNY_PROXY_BASE = "/api/bunny-proxy/stream.m3u8?dnurl=";
 const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt1.workers.dev",
   "https://stream.lrnt2.workers.dev",
@@ -1619,7 +1619,7 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
 
 function buildBunnyProxyUrl(targetUrl) {
   if (!targetUrl) return "";
-  if (targetUrl.includes("/api/bunny-proxy?")) return targetUrl;
+  if (targetUrl.includes("/api/bunny-proxy")) return targetUrl;
   return `${BUNNY_PROXY_BASE}${encodeURIComponent(targetUrl)}&master=1`;
 }
 
@@ -2148,7 +2148,7 @@ function playHlsStep(
     return;
   }
 
-  const isBuiltInBunnyProxy = hlsUrl.includes("/api/bunny-proxy?");
+  const isBuiltInBunnyProxy = hlsUrl.includes("/api/bunny-proxy");
   const useProgressiveFetch = !useProxy && (isBuiltInBunnyProxy || longFragTimeout) && typeof window.fetch === "function";
   let baseDirUrl = "";
   let bucketRootUrl = "";
@@ -2200,7 +2200,7 @@ function playHlsStep(
   if (useProgressiveFetch) {
     hlsConfig.fetchSetup = (context, initParams) => {
       const reqUrl = String(context?.url || "");
-      const sameOriginProxy = isBuiltInBunnyProxy || reqUrl.includes("/api/bunny-proxy?");
+      const sameOriginProxy = isBuiltInBunnyProxy || reqUrl.includes("/api/bunny-proxy");
       return new Request(reqUrl, {
         ...initParams,
         credentials: sameOriginProxy ? "same-origin" : "omit",
@@ -2208,7 +2208,7 @@ function playHlsStep(
     };
   } else {
     hlsConfig.xhrSetup = (xhr, rawUrl) => {
-      const sameOriginProxy = isBuiltInBunnyProxy || rawUrl.includes("/api/bunny-proxy?");
+      const sameOriginProxy = isBuiltInBunnyProxy || rawUrl.includes("/api/bunny-proxy");
       xhr.withCredentials = sameOriginProxy;
       if (sameOriginProxy) {
         return;

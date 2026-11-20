@@ -82,9 +82,79 @@ function setCachedPlaylist(cacheKey: string, entry: CachedPlaylist) {
   playlistCache.set(cacheKey, entry);
 }
 
+const DEFAULT_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+function buildStealthHeaders(
+  refererInput: string,
+  extra: Record<string, string> = {},
+  profile: "chrome-cors" | "referer-only" | "minimal" = "chrome-cors",
+): Headers {
+  const headers = new Headers();
+  headers.set("User-Agent", DEFAULT_UA);
+  headers.set("Accept", "*/*");
+
+  const referer = (refererInput || "").trim();
+  if (profile === "referer-only" && referer) {
+    headers.set("Referer", referer);
+  } else if (profile === "chrome-cors") {
+    headers.set("Accept-Language", "en-US,en;q=0.9");
+    if (referer) {
+      headers.set("Referer", referer);
+      try {
+        headers.set("Origin", new URL(referer).origin);
+      } catch {
+        // ignore invalid origin
+      }
+    }
+    headers.set("Sec-Fetch-Dest", "empty");
+    headers.set("Sec-Fetch-Mode", "cors");
+    headers.set("Sec-Fetch-Site", "cross-site");
+  }
+
+  for (const [k, v] of Object.entries(extra)) {
+    if (v) headers.set(k, v);
+  }
+  return headers;
+}
+
+async function fetchWithStealth(
+  targetUrl: string,
+  referer: string,
+  extra: Record<string, string> = {},
+  method = "GET",
+  signal?: AbortSignal,
+): Promise<Response> {
+  const profiles: Array<"chrome-cors" | "referer-only" | "minimal"> = [
+    "chrome-cors",
+    "referer-only",
+    "minimal",
+  ];
+  let lastResp!: Response;
+
+  for (const profile of profiles) {
+    const resp = await fetch(targetUrl, {
+      method,
+      headers: buildStealthHeaders(referer, extra, profile),
+      redirect: "follow",
+      signal,
+    });
+    lastResp = resp;
+    if (resp.ok || resp.status === 206) return resp;
+    if (resp.status !== 403 && resp.status !== 401 && resp.status !== 400) break;
+    try {
+      await resp.body?.cancel();
+    } catch {
+      // ignore
+    }
+  }
+
+  return lastResp;
+}
+
 function fetchPlaylistWithCache(
   targetUrl: string,
-  headers: Headers,
+  referer: string,
   cacheKey: string,
 ): Promise<CachedPlaylist> {
   const cached = getCachedPlaylist(cacheKey);
@@ -94,11 +164,7 @@ function fetchPlaylistWithCache(
   if (existing) return existing;
 
   const p = (async () => {
-    const res = await fetch(targetUrl, {
-      method: "GET",
-      headers,
-      redirect: "follow",
-    });
+    const res = await fetchWithStealth(targetUrl, referer, {}, "GET");
     const text = await res.text();
     const entry: CachedPlaylist = {
       text,
@@ -164,16 +230,41 @@ function isBunnyOrTestwaveHost(hostname: string): boolean {
   return h.includes("testwave.cc") || h.includes("bunny-cdn") || h.includes("b-cdn.net");
 }
 
-function buildProxyHref(targetUrl: string, explicitReferer: string, qualityParam = ""): string {
+function resolveChildUrl(childRef: string, parentUrl: string): string {
+  const resolved = new URL(childRef.trim(), parentUrl);
+  try {
+    const parent = new URL(parentUrl);
+    if (!resolved.search && parent.search) {
+      for (const key of ["Policy", "Signature", "Key-Pair-Id", "token", "expires"]) {
+        const val = parent.searchParams.get(key);
+        if (val) resolved.searchParams.set(key, val);
+      }
+    }
+  } catch {
+    // ignore URL parse error
+  }
+  return resolved.toString();
+}
+
+function buildProxyHref(
+  subPath: "/stream.m3u8" | "/segment" | "/key",
+  targetUrl: string,
+  explicitReferer: string,
+  qualityParam = "",
+  extra: Record<string, string> = {},
+): string {
   const params = new URLSearchParams();
-  params.set("url", targetUrl);
-  if (explicitReferer) {
+  params.set("dnurl", targetUrl);
+  if (explicitReferer && explicitReferer !== DEFAULT_BUNNY_REFERER) {
     params.set("referer", explicitReferer);
   }
   if (qualityParam) {
     params.set("q", qualityParam);
   }
-  return `/api/bunny-proxy?${params.toString()}`;
+  for (const [k, v] of Object.entries(extra)) {
+    params.set(k, v);
+  }
+  return `/api/bunny-proxy${subPath}?${params.toString()}`;
 }
 
 function buildMasterM3u8Playlist(sourceUrl: string, explicitReferer: string): string {
@@ -183,7 +274,7 @@ function buildMasterM3u8Playlist(sourceUrl: string, explicitReferer: string): st
     lines.push(
       `#EXT-X-STREAM-INF:BANDWIDTH=${profile.bandwidth},RESOLUTION=${profile.width}x${profile.height},NAME="${profile.height}p"`,
     );
-    lines.push(buildProxyHref(sourceUrl, explicitReferer, qVal));
+    lines.push(buildProxyHref("/stream.m3u8", sourceUrl, explicitReferer, qVal));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -194,32 +285,64 @@ function rewriteM3u8Playlist(
   explicitReferer: string,
   qualityParam: string,
 ): string {
-  return playlistText
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
+  const lines = playlistText.split(/\r?\n/);
+  const isMaster = lines.some((l) => l.trim().startsWith("#EXT-X-STREAM-INF"));
+  let nextIsVariant = false;
 
-      // Rewrite URI="..." inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, etc.
-      if (trimmed.startsWith("#")) {
-        if (trimmed.includes('URI="')) {
-          return line.replace(/URI="([^"]+)"/g, (_match, rawUri: string) => {
-            try {
-              const abs = new URL(rawUri, baseUrl).toString();
-              return `URI="${buildProxyHref(abs, explicitReferer, qualityParam)}"`;
-            } catch {
-              return `URI="${rawUri}"`;
-            }
-          });
-        }
-        return line;
+  return lines
+    .map((rawLine) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return rawLine;
+
+      if (trimmed.startsWith("#EXT-X-STREAM-INF:")) {
+        nextIsVariant = true;
+        return trimmed;
       }
 
+      if (trimmed.startsWith("#EXT-X-KEY:")) {
+        return trimmed.replace(/URI="([^"]+)"/i, (_match, rawUri: string) => {
+          try {
+            const abs = resolveChildUrl(rawUri, baseUrl);
+            return `URI="${buildProxyHref("/key", abs, explicitReferer)}"`;
+          } catch {
+            return `URI="${rawUri}"`;
+          }
+        });
+      }
+
+      if (trimmed.startsWith("#EXT-X-MAP:")) {
+        return trimmed.replace(/URI="([^"]+)"/i, (_match, rawUri: string) => {
+          try {
+            const abs = resolveChildUrl(rawUri, baseUrl);
+            return `URI="${buildProxyHref("/segment", abs, explicitReferer, qualityParam, { init: "1" })}"`;
+          } catch {
+            return `URI="${rawUri}"`;
+          }
+        });
+      }
+
+      if (trimmed.startsWith("#EXT-X-MEDIA:")) {
+        return trimmed.replace(/URI="([^"]+)"/i, (_match, rawUri: string) => {
+          try {
+            const abs = resolveChildUrl(rawUri, baseUrl);
+            return `URI="${buildProxyHref("/stream.m3u8", abs, explicitReferer, qualityParam)}"`;
+          } catch {
+            return `URI="${rawUri}"`;
+          }
+        });
+      }
+
+      if (trimmed.startsWith("#")) return trimmed;
+
       try {
-        const abs = new URL(trimmed, baseUrl).toString();
-        return buildProxyHref(abs, explicitReferer, qualityParam);
+        const abs = resolveChildUrl(trimmed, baseUrl);
+        if (isMaster || nextIsVariant || /\.m3u8(\?|$)/i.test(abs)) {
+          nextIsVariant = false;
+          return buildProxyHref("/stream.m3u8", abs, explicitReferer, qualityParam);
+        }
+        return buildProxyHref("/segment", abs, explicitReferer, qualityParam);
       } catch {
-        return line;
+        return rawLine;
       }
     })
     .join("\n");
@@ -331,7 +454,16 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
     return;
   }
 
-  const rawTarget = (reqUrl.searchParams.get("url") || "").trim();
+  const subPath = reqUrl.pathname.startsWith("/api/bunny-proxy")
+    ? reqUrl.pathname.slice("/api/bunny-proxy".length) || "/"
+    : reqUrl.pathname;
+
+  const rawTarget = (
+    reqUrl.searchParams.get("dnurl") ||
+    reqUrl.searchParams.get("url") ||
+    reqUrl.searchParams.get("sourceUrl") ||
+    ""
+  ).trim();
   const explicitReferer = (reqUrl.searchParams.get("referer") || "").trim();
   const wantMaster = reqUrl.searchParams.get("master") === "1";
   const rawQuality = (reqUrl.searchParams.get("q") || "").trim().toLowerCase();
@@ -353,7 +485,7 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
 
   if (!rawTarget) {
     res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ error: "Missing url query parameter" }));
+    res.end(JSON.stringify({ error: "Missing dnurl or url query parameter" }));
     return;
   }
 
@@ -379,39 +511,95 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
   }
 
   const isBunnyHost = isBunnyOrTestwaveHost(targetUrl.hostname);
-  const upstreamHeaders = new Headers();
-  upstreamHeaders.set(
-    "User-Agent",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  );
-  upstreamHeaders.set("Accept", "*/*");
-
-  let appliedReferer = "";
-  if (explicitReferer && /^https?:\/\//i.test(explicitReferer)) {
-    appliedReferer = explicitReferer;
-  } else if (isBunnyHost) {
-    appliedReferer = DEFAULT_BUNNY_REFERER;
-  }
-
-  if (appliedReferer) {
-    upstreamHeaders.set("Referer", appliedReferer);
-    try {
-      upstreamHeaders.set("Origin", new URL(appliedReferer).origin);
-    } catch {
-      // ignore invalid origin
-    }
-  }
+  const appliedReferer =
+    explicitReferer && /^https?:\/\//i.test(explicitReferer)
+      ? explicitReferer
+      : DEFAULT_BUNNY_REFERER;
 
   const pathnameLower = targetUrl.pathname.toLowerCase();
+  const isSegmentOrKeyRoute = subPath === "/segment" || subPath === "/key";
+  const isPlaylistRoute = subPath === "/stream.m3u8" || subPath === "/";
   const urlLooksLikePlaylist =
-    pathnameLower.endsWith(".m3u8") || (isBunnyHost && pathnameLower.endsWith(".docx"));
+    !isSegmentOrKeyRoute &&
+    (subPath === "/stream.m3u8" ||
+      pathnameLower.endsWith(".m3u8") ||
+      (isBunnyHost && pathnameLower.endsWith(".docx")));
   const playlistCacheKey = `${targetUrl.toString()}::${appliedReferer}`;
+
+  // Continuous MPEG-TS relay (/api/bunny-proxy/stream.ts?dnurl=...)
+  if (subPath === "/stream.ts") {
+    if (req.method === "HEAD") {
+      res.writeHead(200, { "Content-Type": "video/mp2t" });
+      res.end();
+      return;
+    }
+
+    const controller = new AbortController();
+    const abortAll = () => {
+      try {
+        controller.abort();
+      } catch {
+        // ignore
+      }
+    };
+    req.on("close", abortAll);
+
+    try {
+      const entry = await fetchPlaylistWithCache(
+        targetUrl.toString(),
+        appliedReferer,
+        playlistCacheKey,
+      );
+      if (entry.status < 200 || entry.status >= 300) {
+        res.writeHead(entry.status, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(`Manifest error HTTP ${entry.status}`);
+        return;
+      }
+      const segments = entry.text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"))
+        .map((l) => resolveChildUrl(l, entry.finalUrl));
+
+      res.writeHead(200, {
+        "Content-Type": "video/mp2t",
+        "Cache-Control": "no-cache",
+      });
+
+      for (const segUrl of segments) {
+        if (controller.signal.aborted || res.writableEnded) break;
+        const segResp = await fetchWithStealth(segUrl, appliedReferer, {}, "GET", controller.signal);
+        if (!segResp.ok || !segResp.body) continue;
+        const nodeStream = Readable.fromWeb(
+          segResp.body as unknown as import("node:stream/web").ReadableStream,
+        );
+        for await (const chunk of nodeStream) {
+          if (controller.signal.aborted || res.writableEnded) break;
+          if (!res.write(chunk)) {
+            await new Promise<void>((resolve) => res.once("drain", resolve));
+          }
+        }
+      }
+      if (!res.writableEnded) res.end();
+    } catch {
+      if (!res.writableEnded) res.end();
+    } finally {
+      req.off("close", abortAll);
+    }
+    return;
+  }
 
   // Fast path: Bunny .docx playlists are always single-variant HLS media playlists.
   // Return the 6-quality master immediately (<1ms) while pre-warming the real .docx in background
   // so the immediate variant playlist request (q=original) hits memory cache with zero extra round-trip.
-  if (wantMaster && req.method === "GET" && isBunnyHost && pathnameLower.endsWith(".docx")) {
-    fetchPlaylistWithCache(targetUrl.toString(), upstreamHeaders, playlistCacheKey).catch(() => {});
+  if (
+    isPlaylistRoute &&
+    wantMaster &&
+    req.method === "GET" &&
+    isBunnyHost &&
+    pathnameLower.endsWith(".docx")
+  ) {
+    fetchPlaylistWithCache(targetUrl.toString(), appliedReferer, playlistCacheKey).catch(() => {});
     const masterBody = Buffer.from(
       buildMasterM3u8Playlist(targetUrl.toString(), explicitReferer),
       "utf-8",
@@ -425,18 +613,21 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
     return;
   }
 
-  // Serve media/variant playlists from cache or deduplicated in-flight fetch (0ms on cache hit)
-  if (req.method === "GET" && (urlLooksLikePlaylist || wantMaster)) {
+  // Serve media/variant playlists from cache or deduplicated in-flight stealth fetch
+  if (isPlaylistRoute && req.method === "GET" && (urlLooksLikePlaylist || wantMaster)) {
     try {
       const entry = await fetchPlaylistWithCache(
         targetUrl.toString(),
-        upstreamHeaders,
+        appliedReferer,
         playlistCacheKey,
       );
       if (entry.status >= 200 && entry.status < 300 && entry.text.trimStart().startsWith("#EXTM3U")) {
+        const rawFlag =
+          reqUrl.searchParams.get("raw") === "true" || reqUrl.searchParams.get("raw") === "1";
         const isAlreadyMaster = entry.text.includes("#EXT-X-STREAM-INF");
-        const bodyText =
-          wantMaster && !isAlreadyMaster
+        const bodyText = rawFlag
+          ? entry.text
+          : wantMaster && !isAlreadyMaster
             ? buildMasterM3u8Playlist(entry.finalUrl, explicitReferer)
             : rewriteM3u8Playlist(
                 entry.text,
@@ -476,8 +667,9 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
   }
 
   // Only forward Range header on passthrough (transcoded stream must decode from chunk start)
+  const extraHeaders: Record<string, string> = {};
   if (!targetProfile && typeof req.headers.range === "string" && req.headers.range) {
-    upstreamHeaders.set("Range", req.headers.range);
+    extraHeaders.Range = req.headers.range;
   }
 
   const controller = new AbortController();
@@ -491,19 +683,21 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
   req.on("close", abortUpstream);
 
   try {
-    const upstreamRes = await fetch(targetUrl.toString(), {
-      method: req.method,
-      headers: upstreamHeaders,
-      redirect: "follow",
-      signal: controller.signal,
-    });
+    const upstreamRes = await fetchWithStealth(
+      targetUrl.toString(),
+      appliedReferer,
+      extraHeaders,
+      req.method || "GET",
+      controller.signal,
+    );
 
     const finalUrl = upstreamRes.url || targetUrl.toString();
     const upstreamCt = (upstreamRes.headers.get("content-type") || "").toLowerCase();
     const looksLikePlaylist =
-      upstreamCt.includes("mpegurl") ||
-      upstreamCt.includes("m3u8") ||
-      urlLooksLikePlaylist;
+      !isSegmentOrKeyRoute &&
+      (upstreamCt.includes("mpegurl") ||
+        upstreamCt.includes("m3u8") ||
+        urlLooksLikePlaylist);
 
     if (upstreamRes.ok && looksLikePlaylist && req.method === "GET") {
       const text = await upstreamRes.text();
@@ -539,7 +733,13 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
 
-    if (upstreamRes.ok && targetProfile && req.method === "GET" && upstreamRes.body) {
+    if (
+      upstreamRes.ok &&
+      subPath !== "/key" &&
+      targetProfile &&
+      req.method === "GET" &&
+      upstreamRes.body
+    ) {
       await streamTranscodedMpegTs(
         upstreamRes.body as unknown as import("node:stream/web").ReadableStream,
         targetProfile,
@@ -557,13 +757,20 @@ async function handleBunnyProxy(req: http.IncomingMessage, res: http.ServerRespo
       if (val) outHeaders[h] = val;
     }
 
-    // Bunny/Testwave disguises MPEG-TS segments as .pdf / binary/octet-stream
-    if (
+    if (subPath === "/key") {
+      outHeaders["content-type"] = "application/octet-stream";
+    } else if (
+      reqUrl.searchParams.get("init") === "1" ||
+      /\.(m4s|mp4)(\?|$)/i.test(targetUrl.toString())
+    ) {
+      outHeaders["content-type"] = "video/mp4";
+    } else if (
       upstreamRes.ok &&
-      isBunnyHost &&
-      (pathnameLower.endsWith(".pdf") ||
-        upstreamCt.includes("octet-stream") ||
-        upstreamCt.includes("application/pdf"))
+      (subPath === "/segment" ||
+        (isBunnyHost &&
+          (pathnameLower.endsWith(".pdf") ||
+            upstreamCt.includes("octet-stream") ||
+            upstreamCt.includes("application/pdf"))))
     ) {
       outHeaders["content-type"] = "video/mp2t";
     } else {
@@ -657,7 +864,10 @@ async function startServer() {
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || `localhost:${PORT}`}`);
 
-    if (reqUrl.pathname === "/api/bunny-proxy") {
+    if (
+      reqUrl.pathname === "/api/bunny-proxy" ||
+      reqUrl.pathname.startsWith("/api/bunny-proxy/")
+    ) {
       handleBunnyProxy(req, res, reqUrl);
       return;
     }
