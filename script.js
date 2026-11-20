@@ -9,8 +9,14 @@ const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
 const STREAM_URL_API = `${API_BASE}/url1/stream-url`;
-// Built-in Bunny CDN worker route (Cloudflare Pages Function + AI Studio Node server)
-const BUNNY_PROXY_BASE = "/api/bunny-proxy/stream.m3u8?dnurl=";
+// Primary Cloudflare Worker pool for Bunny CDN / Testwave HLS streams (rotates on failure)
+const BUNNY_CDN_WORKERS = [
+  "https://cdn.lrnt1.workers.dev",
+  "https://cdn.lrnt2.workers.dev",
+  "https://cdn.lrnt3.workers.dev",
+  "https://cdn.lrnt4.workers.dev",
+  "https://cdn.lrnt5.workers.dev",
+];
 const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt1.workers.dev",
   "https://stream.lrnt2.workers.dev",
@@ -159,6 +165,8 @@ const state = {
   streamProxyIndex: 0,
   proxyVerified: false,
   proxyCooldownUntil: [0, 0, 0, 0],
+  bunnyWorkerIndex: 0,
+  bunnyWorkerCooldownUntil: [0, 0, 0, 0, 0],
   subjectSlugToId: {},
   qualityMode: { type: "single" },
   // Pagination & Content State
@@ -1563,10 +1571,69 @@ window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
   }
 };
 
-function buildBunnyProxyUrl(targetUrl) {
+function isBunnyWorkerCooldown(index) {
+  const until = state.bunnyWorkerCooldownUntil?.[index] || 0;
+  return Date.now() < until;
+}
+
+function markBunnyWorkerCooldown(index, ms = 30000) {
+  if (!Array.isArray(state.bunnyWorkerCooldownUntil)) {
+    state.bunnyWorkerCooldownUntil = new Array(BUNNY_CDN_WORKERS.length).fill(0);
+  }
+  state.bunnyWorkerCooldownUntil[index] = Date.now() + ms;
+}
+
+function pickInitialBunnyWorkerIndex() {
+  const current = state.bunnyWorkerIndex || 0;
+  if (!isBunnyWorkerCooldown(current)) return current;
+  for (let offset = 1; offset <= BUNNY_CDN_WORKERS.length; offset++) {
+    const idx = (current + offset) % BUNNY_CDN_WORKERS.length;
+    if (!isBunnyWorkerCooldown(idx)) return idx;
+  }
+  return current;
+}
+
+function getNextHealthyBunnyWorkerIndex(currentIndex) {
+  for (let offset = 1; offset <= BUNNY_CDN_WORKERS.length; offset++) {
+    const idx = (currentIndex + offset) % BUNNY_CDN_WORKERS.length;
+    if (!isBunnyWorkerCooldown(idx)) return idx;
+  }
+  return (currentIndex + 1) % BUNNY_CDN_WORKERS.length;
+}
+
+function getBunnyWorkerIndexFromUrl(url) {
+  if (!url) return -1;
+  return BUNNY_CDN_WORKERS.findIndex((host) => url.startsWith(`${host}/`));
+}
+
+function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerIndex()) {
   if (!targetUrl) return "";
-  if (targetUrl.includes("/api/bunny-proxy")) return targetUrl;
-  return `${BUNNY_PROXY_BASE}${encodeURIComponent(targetUrl)}&master=1`;
+  const host = BUNNY_CDN_WORKERS[workerIndex] || BUNNY_CDN_WORKERS[0];
+  return `${host}/stream.m3u8?dnurl=${encodeURIComponent(targetUrl)}`;
+}
+
+function buildBunnyPlaybackSteps(rawBunnyUrl) {
+  const workerIdx = pickInitialBunnyWorkerIndex();
+  const primaryWorkerUrl = buildBunnyWorkerUrl(rawBunnyUrl, workerIdx);
+  const steps = [
+    {
+      engine: "hls-direct",
+      url: primaryWorkerUrl,
+      copyUrl: rawBunnyUrl,
+      longFragTimeout: true,
+    },
+  ];
+  // Safari/iOS native HLS fallback across the worker pool
+  for (let offset = 0; offset < BUNNY_CDN_WORKERS.length; offset++) {
+    const idx = (workerIdx + offset) % BUNNY_CDN_WORKERS.length;
+    steps.push({
+      engine: "native-direct",
+      url: buildBunnyWorkerUrl(rawBunnyUrl, idx),
+      copyUrl: rawBunnyUrl,
+      longFragTimeout: true,
+    });
+  }
+  return steps;
 }
 
 function getStreamProxyBase(proxyIndex = 0) {
@@ -1760,21 +1827,9 @@ function buildPlaybackSteps(sources) {
     }
 
     // Raw Bunny CDN / Testwave URLs (.docx/.pdf) require Referer: https://vidcloud.eu.org/.
-    // Route directly through our built-in /api/bunny-proxy worker so raw Bunny CDN streams play natively.
+    // Route through cdn.lrnt1-5.workers.dev with automatic rotation and fallback.
     if (/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(raw)) {
-      const proxiedBunny = buildBunnyProxyUrl(raw);
-      pushStep({
-        engine: "hls-direct",
-        url: proxiedBunny,
-        copyUrl: raw,
-        longFragTimeout: true,
-      });
-      pushStep({
-        engine: "native-direct",
-        url: proxiedBunny,
-        copyUrl: raw,
-        longFragTimeout: true,
-      });
+      buildBunnyPlaybackSteps(raw).forEach(pushStep);
       return;
     }
 
@@ -1938,10 +1993,11 @@ function getStreamUrlCacheKey(batchId, subjectId, lectureId) {
 function warmBunnyProxyPlaylist(rawBunnyUrl) {
   if (!rawBunnyUrl || !/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawBunnyUrl)) return;
   try {
-    // Calling master=1 triggers server-side background prefetch of the .docx into memory cache
-    fetch(buildBunnyProxyUrl(rawBunnyUrl), {
+    // Pre-warm primary cdn.lrntX.workers.dev edge connection
+    fetch(buildBunnyWorkerUrl(rawBunnyUrl), {
       method: "GET",
-      credentials: "same-origin",
+      mode: "cors",
+      credentials: "omit",
     }).catch(() => {});
   } catch {
     // ignore
@@ -2129,8 +2185,9 @@ function playHlsStep(
     return;
   }
 
-  const isBuiltInBunnyProxy = hlsUrl.includes("/api/bunny-proxy");
-  const useProgressiveFetch = !useProxy && (isBuiltInBunnyProxy || longFragTimeout) && typeof window.fetch === "function";
+  const bunnyWorkerIdx = !useProxy ? getBunnyWorkerIndexFromUrl(hlsUrl) : -1;
+  const isBunnyWorker = bunnyWorkerIdx >= 0;
+  const useProgressiveFetch = !useProxy && (isBunnyWorker || longFragTimeout) && typeof window.fetch === "function";
   let baseDirUrl = "";
   let bucketRootUrl = "";
   let queryString = "";
@@ -2148,14 +2205,14 @@ function playHlsStep(
   const manifestPolicy = {
     maxTimeToFirstByteMs: longFragTimeout ? 25000 : 7000,
     maxLoadTimeMs: longFragTimeout ? 30000 : 11000,
-    timeoutRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : longFragTimeout ? 1 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
-    errorRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
+    timeoutRetry: { maxNumRetry: isBunnyWorker ? 1 : longFragTimeout ? 1 : 0, retryDelayMs: 600, maxRetryDelayMs: 2000 },
+    errorRetry: { maxNumRetry: isBunnyWorker ? 1 : 0, retryDelayMs: 600, maxRetryDelayMs: 2000 },
   };
   const fragPolicy = {
     maxTimeToFirstByteMs: longFragTimeout ? 30000 : 7000,
-    maxLoadTimeMs: isBuiltInBunnyProxy ? 120000 : longFragTimeout ? 60000 : 11000,
-    timeoutRetry: { maxNumRetry: longFragTimeout ? 2 : 0, retryDelayMs: 1000, maxRetryDelayMs: 3000 },
-    errorRetry: { maxNumRetry: isBuiltInBunnyProxy ? 2 : 0, retryDelayMs: 1000, maxRetryDelayMs: 3000 },
+    maxLoadTimeMs: longFragTimeout ? 60000 : 11000,
+    timeoutRetry: { maxNumRetry: isBunnyWorker ? 1 : longFragTimeout ? 2 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
+    errorRetry: { maxNumRetry: isBunnyWorker ? 1 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
   };
 
   const hlsConfig = {
@@ -2163,13 +2220,11 @@ function playHlsStep(
     enableWorker: true,
     lowLatencyMode: false,
     capLevelToPlayerSize: false,
-    // Defer fragment loading on built-in Bunny proxy until MANIFEST_PARSED locks the target quality
-    // so hls.js never wastes CPU/time starting a 1080p/144p transcode before picking 480p passthrough.
-    autoStartLoad: !isBuiltInBunnyProxy,
+    autoStartLoad: true,
     startFragPrefetch: true,
     startPosition: resumeTime > 0 ? resumeTime : -1,
     progressive: useProgressiveFetch,
-    maxBufferLength: isBuiltInBunnyProxy ? 15 : 30,
+    maxBufferLength: 30,
     maxMaxBufferLength: longFragTimeout ? 600 : 120,
     maxBufferSize: longFragTimeout ? 120 * 1000 * 1000 : 60 * 1000 * 1000,
     manifestLoadPolicy: { default: manifestPolicy },
@@ -2181,19 +2236,14 @@ function playHlsStep(
   if (useProgressiveFetch) {
     hlsConfig.fetchSetup = (context, initParams) => {
       const reqUrl = String(context?.url || "");
-      const sameOriginProxy = isBuiltInBunnyProxy || reqUrl.includes("/api/bunny-proxy");
       return new Request(reqUrl, {
         ...initParams,
-        credentials: sameOriginProxy ? "same-origin" : "omit",
+        credentials: "omit",
       });
     };
   } else {
     hlsConfig.xhrSetup = (xhr, rawUrl) => {
-      const sameOriginProxy = isBuiltInBunnyProxy || rawUrl.includes("/api/bunny-proxy");
-      xhr.withCredentials = sameOriginProxy;
-      if (sameOriginProxy) {
-        return;
-      }
+      xhr.withCredentials = false;
       const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
       const isSignedCloudFrontQuery = /Signature=|Key-Pair-Id=|Policy=/i.test(queryString);
       let finalUpstream = unwrapped;
@@ -2266,15 +2316,15 @@ function playHlsStep(
     if (useProxy) {
       state.streamProxyIndex = proxyIndex;
       state.proxyVerified = true;
+    } else if (isBunnyWorker) {
+      state.bunnyWorkerIndex = bunnyWorkerIdx;
     }
 
     const entries = buildHlsQualityEntries(data.levels || []);
-    const cfVariantMatch = !isBuiltInBunnyProxy
-      ? hlsUrl.match(/\/hls\/(\d{3,4})\/main\.m3u8/i)
-      : null;
+    const cfVariantMatch = hlsUrl.match(/\/hls\/(\d{3,4})\/main\.m3u8/i);
 
     if (entries.length > 1) {
-      state.qualityMode = { type: "hls", entries, isBuiltInBunnyProxy };
+      state.qualityMode = { type: "hls", entries };
       const pref = getSavedPreferredQuality();
       const matched = pickPreferredQualityEntry(entries, pref);
       renderQualitySelectOptions(entries, matched ? matched.value : "-1");
@@ -2282,15 +2332,6 @@ function playHlsStep(
         hls.startLevel = matched.value;
         hls.autoLevelCapping = -1;
         hls.currentLevel = matched.value;
-      } else if (isBuiltInBunnyProxy) {
-        // On Auto, prefer the instant zero-transcode 480p passthrough variant
-        const passthroughEntry = entries.find((e) => e.height === 480);
-        if (passthroughEntry) {
-          hls.startLevel = passthroughEntry.value;
-          hls.autoLevelCapping = passthroughEntry.value;
-          hls.currentLevel = passthroughEntry.value;
-          updateAutoQualityLabel(passthroughEntry.height);
-        }
       }
     } else if (cfVariantMatch && bucketRootUrl) {
       const currentHeight = parseInt(cfVariantMatch[1], 10);
@@ -2375,13 +2416,44 @@ function playHlsStep(
     playHlsStep(hlsUrl, copyUrl, token, true, nextIdx, triedCount + 1, savedPos, longFragTimeout);
   };
 
+  const switchToNextBunnyWorker = (httpCode = 0) => {
+    stepExited = true;
+    cleanupMediaListeners();
+    if (httpCode === 0 || httpCode === 403 || httpCode === 429 || httpCode >= 500) {
+      markBunnyWorkerCooldown(bunnyWorkerIdx, httpCode === 429 ? 90000 : 30000);
+    }
+    const nextIdx = getNextHealthyBunnyWorkerIndex(bunnyWorkerIdx);
+    const savedPos =
+      el.mainVideoPlayer && Number.isFinite(el.mainVideoPlayer.currentTime)
+        ? el.mainVideoPlayer.currentTime
+        : -1;
+    let rawTarget = copyUrl || "";
+    try {
+      const parsed = new URL(hlsUrl);
+      rawTarget = parsed.searchParams.get("dnurl") || parsed.searchParams.get("url") || rawTarget;
+    } catch {
+      // keep copyUrl
+    }
+    const nextUrl = buildBunnyWorkerUrl(rawTarget, nextIdx);
+    console.warn(
+      `Bunny worker ${BUNNY_CDN_WORKERS[bunnyWorkerIdx]} failed (${httpCode || "network"}), falling back to ${BUNNY_CDN_WORKERS[nextIdx]}`,
+    );
+    state.bunnyWorkerIndex = nextIdx;
+    try {
+      hls.destroy();
+    } catch {
+      // ignore
+    }
+    if (state.hlsInstance === hls) state.hlsInstance = null;
+    playHlsStep(nextUrl, rawTarget || copyUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
+  };
+
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
     if (token !== state.mpdPlayToken || stepExited) return;
 
     const isNetworkErr = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
     const httpCode = data?.response?.code;
     const isCriticalLoadError =
-      !isBuiltInBunnyProxy &&
       isNetworkErr &&
       (data.details === window.Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
         data.details === window.Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
@@ -2403,6 +2475,11 @@ function playHlsStep(
 
       if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
         switchToNextProxy(httpCode);
+        return;
+      }
+
+      if (isBunnyWorker && triedCount < BUNNY_CDN_WORKERS.length) {
+        switchToNextBunnyWorker(httpCode);
         return;
       }
 
@@ -2787,25 +2864,13 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
       }
 
       const injected = [];
-      // Play the raw upstream CDN URL (Bunny/Testwave via /api/bunny-proxy, or CloudFront/HLS/DASH via buildPlaybackSteps)
+      // Play the raw upstream CDN URL (Bunny/Testwave via cdn.lrnt1-5.workers.dev, or CloudFront/HLS/DASH)
       if (resolved.rawStreamUrl) {
         if (
           resolved.isTestwaveOrBunny ||
           /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(resolved.rawStreamUrl)
         ) {
-          const proxiedBunny = buildBunnyProxyUrl(resolved.rawStreamUrl);
-          injected.push({
-            engine: "hls-direct",
-            url: proxiedBunny,
-            copyUrl: resolved.rawStreamUrl,
-            longFragTimeout: true,
-          });
-          injected.push({
-            engine: "native-direct",
-            url: proxiedBunny,
-            copyUrl: resolved.rawStreamUrl,
-            longFragTimeout: true,
-          });
+          injected.push(...buildBunnyPlaybackSteps(resolved.rawStreamUrl));
         } else {
           injected.push(...buildPlaybackSteps([{ url: resolved.rawStreamUrl }]));
         }
@@ -2878,6 +2943,8 @@ if (el.retryUnplayableBtn) {
     if (!state.activePlayback) return;
     state.proxyCooldownUntil = new Array(STREAM_PROXY_HOSTS.length).fill(0);
     state.proxyVerified = false;
+    state.bunnyWorkerCooldownUntil = new Array(BUNNY_CDN_WORKERS.length).fill(0);
+    state.bunnyWorkerIndex = 0;
     const { batchId, subjectId, lectureId } = state.activePlayback;
     if (batchId && lectureId) {
       streamUrlCache.delete(getStreamUrlCacheKey(batchId, subjectId, lectureId));
@@ -2965,7 +3032,7 @@ window.playVideoDirect = async function (
       steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
     }
 
-    // Direct apipw /url1/stream-url -> raw Bunny CDN (/api/bunny-proxy) or direct CDN resolution
+    // Direct apipw /url1/stream-url -> cdn.lrnt1-5.workers.dev or direct CDN resolution
     steps.push({
       engine: "stream-url-api",
       batchId,
@@ -3062,12 +3129,7 @@ if (el.playerQualitySelect) {
     const val = parseInt(rawVal, 10);
     if (state.hlsInstance) {
       if (val === -1) {
-        if (mode.isBuiltInBunnyProxy) {
-          const passthroughEntry = mode.entries?.find((entry) => entry.height === 480);
-          state.hlsInstance.autoLevelCapping = passthroughEntry ? passthroughEntry.value : -1;
-        } else {
-          state.hlsInstance.autoLevelCapping = -1;
-        }
+        state.hlsInstance.autoLevelCapping = -1;
         state.hlsInstance.currentLevel = -1;
         state.hlsInstance.loadLevel = -1;
       } else {
