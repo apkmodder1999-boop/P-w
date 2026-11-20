@@ -8,10 +8,7 @@ const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
-const NOVEX_STREAM_API =
-  "https://novex-stream-relay-direct-seamless-video-playback.ai.studio/api/stream-url";
-// Disabled until /url1/get-video-url endpoint is working again
-const ENABLE_URL1_ENDPOINT = false;
+const STREAM_URL_API = `${API_BASE}/url1/stream-url`;
 // Built-in Bunny CDN worker route (Cloudflare Pages Function + AI Studio Node server)
 const BUNNY_PROXY_BASE = "/api/bunny-proxy/stream.m3u8?dnurl=";
 const STREAM_PROXY_HOSTS = [
@@ -28,12 +25,12 @@ const BATCH_IDB_STORE = "kv";
 const BATCH_IDB_KEY = "batches_v1";
 const BATCH_SOFT_TTL_MS = 15 * 60 * 1000;
 const API_CACHE_TTL_MS = 3 * 60 * 1000;
-const NOVEX_STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
+const STREAM_URL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const apiResponseCache = new Map();
 const inFlightApiGets = new Map();
-const novexStreamCache = new Map();
-const inFlightNovexGets = new Map();
+const streamUrlCache = new Map();
+const inFlightStreamUrlGets = new Map();
 let hlsLoadPromise = null;
 let shakaLoadPromise = null;
 let dashLoadPromise = null;
@@ -283,57 +280,6 @@ function normalizeStreamUrl(rawUrl) {
   if (/^https?:\/\//i.test(s) || s.startsWith("/")) return s;
   return `https://${s.replace(/^\/+/, "")}`;
 }
-
-// Fetch plain-text or JSON video URL from /url1/get-video-url
-async function fetchVideoUrlText(endpoint, timeoutMs = 25000) {
-  const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    try {
-      controller.abort("timeout");
-    } catch {
-      controller.abort();
-    }
-  }, timeoutMs);
-
-  try {
-    const res = await fetch(url, {
-      headers: { accept: "text/plain, application/json, */*" },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-
-    const raw = (await res.text()).trim();
-    if (!raw) return "";
-
-    if (raw.startsWith("{") || raw.startsWith("[")) {
-      try {
-        const parsed = JSON.parse(raw);
-        return normalizeStreamUrl(
-          parsed?.data?.url ||
-            parsed?.data?.videoUrl ||
-            parsed?.video_url ||
-            parsed?.videoUrl ||
-            parsed?.url ||
-            "",
-        );
-      } catch {
-        return "";
-      }
-    }
-
-    if (/^https?:\/\//i.test(raw) || raw.startsWith("/stream/") || raw.includes(".cloudfront.net/")) {
-      return normalizeStreamUrl(raw);
-    }
-
-    return "";
-  } catch (err) {
-    clearTimeout(timer);
-    throw err;
-  }
-}
-
 
 async function copyTextToClipboard(text) {
   if (!text) return false;
@@ -1794,9 +1740,7 @@ function buildPlaybackSteps(sources) {
   sources.forEach((src) => {
     const raw = normalizeStreamUrl(src?.url);
     if (!raw) return;
-    const isDirectStreamApi =
-      Boolean(src?.directHlsOnly) ||
-      /novex-stream-relay-direct-seamless-video-playback\.ai\.studio/i.test(raw);
+    const isDirectStreamApi = Boolean(src?.directHlsOnly);
 
     if (isDirectStreamApi) {
       const longFragTimeout = Boolean(src?.longFragTimeout ?? true);
@@ -1901,13 +1845,13 @@ async function resolveSubjectHexId(batchId, subjectId) {
   return state.subjectSlugToId[cacheKey] || clean;
 }
 
-async function fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs = 25000) {
+async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 25000) {
   const params = new URLSearchParams();
   if (batchId) params.set("batchId", batchId);
   if (subjectId) params.set("subjectId", subjectId);
   if (lectureId) params.set("lectureId", lectureId);
 
-  const url = `${NOVEX_STREAM_API}?${params.toString()}`;
+  const url = `${STREAM_URL_API}?${params.toString()}`;
   const controller = new AbortController();
   const timer = setTimeout(() => {
     try {
@@ -1922,27 +1866,64 @@ async function fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs 
       method: "GET",
       mode: "cors",
       credentials: "omit",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.8" },
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!data || data.success === false) {
-      throw new Error(data?.message || "Novex relay returned unsuccessful response");
+    const rawText = (await res.text()).trim();
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
     }
-    // Only extract the raw upstream CDN URL (Bunny/Testwave or CloudFront) — never Novex's /stream/ relay URL
-    const rawBunnyUrl = normalizeStreamUrl(
-      data.rawTestwaveUrl || data.bunnyStreamUrl || data.actualStreamUrl || "",
-    );
-    if (!rawBunnyUrl || /novex-stream-relay-direct-seamless-video-playback\.ai\.studio/i.test(rawBunnyUrl)) {
-      throw new Error("Stream resolver returned no raw CDN URL");
+    if (!rawText) {
+      throw new Error("Stream resolver returned an empty response");
+    }
+
+    let data = null;
+    if (rawText.startsWith("{") || rawText.startsWith("[")) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+    }
+
+    if (data && typeof data === "object") {
+      if (data.success === false) {
+        throw new Error(data.error || data.message || "Stream API returned unsuccessful response");
+      }
+      const rawStreamUrl = normalizeStreamUrl(
+        data.rawTestwaveUrl ||
+          data.bunnyStreamUrl ||
+          data.actualStreamUrl ||
+          data.streamUrl ||
+          data.url ||
+          data.data?.url ||
+          "",
+      );
+      if (!rawStreamUrl) {
+        throw new Error(data.error || data.message || "Stream resolver returned no stream URL");
+      }
+      return {
+        rawStreamUrl,
+        streamType: data.streamType || "",
+        details: data.details || null,
+        isTestwaveOrBunny:
+          Boolean(data.isTestwaveOrBunny) ||
+          data.streamType === "testwave" ||
+          /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawStreamUrl),
+      };
+    }
+
+    // Plain-text URL fallback
+    const plainUrl = normalizeStreamUrl(rawText);
+    if (!plainUrl) {
+      throw new Error("Stream resolver returned an invalid URL");
     }
     return {
-      rawBunnyUrl,
-      details: data.details || null,
-      isTestwaveOrBunny:
-        Boolean(data.isTestwaveOrBunny) || /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawBunnyUrl),
+      rawStreamUrl: plainUrl,
+      streamType: "",
+      details: null,
+      isTestwaveOrBunny: /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(plainUrl),
     };
   } catch (err) {
     clearTimeout(timer);
@@ -1950,7 +1931,7 @@ async function fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs 
   }
 }
 
-function getNovexCacheKey(batchId, subjectId, lectureId) {
+function getStreamUrlCacheKey(batchId, subjectId, lectureId) {
   return `${batchId || ""}::${subjectId || ""}::${lectureId || ""}`;
 }
 
@@ -1967,20 +1948,20 @@ function warmBunnyProxyPlaylist(rawBunnyUrl) {
   }
 }
 
-function resolveAndFetchNovexStream(
+function resolveAndFetchStreamUrl(
   batchId,
   subjectId,
   lectureId,
   timeoutMs = 20000,
   forceRefresh = false,
 ) {
-  const cacheKey = getNovexCacheKey(batchId, subjectId, lectureId);
+  const cacheKey = getStreamUrlCacheKey(batchId, subjectId, lectureId);
   if (!forceRefresh) {
-    const cached = novexStreamCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < NOVEX_STREAM_CACHE_TTL_MS) {
+    const cached = streamUrlCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < STREAM_URL_CACHE_TTL_MS) {
       return Promise.resolve(cached.data);
     }
-    const existing = inFlightNovexGets.get(cacheKey);
+    const existing = inFlightStreamUrlGets.get(cacheKey);
     if (existing) return existing;
   }
 
@@ -1988,24 +1969,24 @@ function resolveAndFetchNovexStream(
     const hexSub = await resolveSubjectHexId(batchId, subjectId);
     let data;
     try {
-      data = await fetchNovexStreamPayload(batchId, hexSub, lectureId, timeoutMs);
+      data = await fetchStreamUrlPayload(batchId, hexSub, lectureId, timeoutMs);
     } catch (hexErr) {
       if (subjectId && subjectId !== hexSub) {
-        data = await fetchNovexStreamPayload(batchId, subjectId, lectureId, timeoutMs);
+        data = await fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs);
       } else {
         throw hexErr;
       }
     }
-    novexStreamCache.set(cacheKey, { ts: Date.now(), data });
-    if (data?.rawBunnyUrl) {
-      warmBunnyProxyPlaylist(data.rawBunnyUrl);
+    streamUrlCache.set(cacheKey, { ts: Date.now(), data });
+    if (data?.rawStreamUrl && data?.isTestwaveOrBunny) {
+      warmBunnyProxyPlaylist(data.rawStreamUrl);
     }
     return data;
   })().finally(() => {
-    inFlightNovexGets.delete(cacheKey);
+    inFlightStreamUrlGets.delete(cacheKey);
   });
 
-  inFlightNovexGets.set(cacheKey, req);
+  inFlightStreamUrlGets.set(cacheKey, req);
   return req;
 }
 
@@ -2015,7 +1996,7 @@ window.prefetchLectureStream = function (batchId, lectureId, encodedSubjectId = 
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
   ensureHlsLoaded();
-  resolveAndFetchNovexStream(batchId, subjectId, lectureId, 20000, false).catch(() => {});
+  resolveAndFetchStreamUrl(batchId, subjectId, lectureId, 20000, false).catch(() => {});
 };
 
 function advanceToNextPlaybackStep(token) {
@@ -2786,74 +2767,47 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
   await destroyActivePlayers();
   if (token !== state.mpdPlayToken) return;
 
-  if (step.engine === "url1-fallback") {
-    let resolvedUrl = "";
+  if (step.engine === "stream-url-api") {
     try {
-      const url1Endpoint = `/url1/get-video-url?batch_id=${encodeURIComponent(step.batchId)}&childId=${encodeURIComponent(step.lectureId)}&subject_id=${encodeURIComponent(step.subjectId || "")}`;
-      resolvedUrl = normalizeStreamUrl(await fetchVideoUrlText(url1Endpoint, 4500));
-    } catch (err) {
-      console.warn("/url1/get-video-url fallback failed:", err);
-    }
-    if (token !== state.mpdPlayToken) return;
-
-    const fallbackSources = [];
-    if (resolvedUrl) {
-      fallbackSources.push({ url: resolvedUrl });
-    }
-    if (step.metadataFallbackUrl && step.metadataFallbackUrl !== resolvedUrl) {
-      fallbackSources.push({ url: step.metadataFallbackUrl });
-    }
-
-    if (fallbackSources.length > 0) {
-      const injected = buildPlaybackSteps(fallbackSources);
-      const uniqueInjected = injected.filter(
-        (inj) => !steps.some((existing) => existing.engine === inj.engine && existing.url === inj.url),
-      );
-      if (uniqueInjected.length > 0) {
-        steps.splice(stepIndex + 1, 0, ...uniqueInjected);
-      }
-    }
-    advanceToNextPlaybackStep(token);
-    return;
-  }
-
-  if (step.engine === "novex-relay") {
-    try {
-      const resolved = playback.novexPrefetchPromise
-        ? await playback.novexPrefetchPromise
-        : await resolveAndFetchNovexStream(step.batchId, step.subjectId, step.lectureId, 20000, false);
+      const resolved = playback.streamPrefetchPromise
+        ? await playback.streamPrefetchPromise
+        : await resolveAndFetchStreamUrl(step.batchId, step.subjectId, step.lectureId, 20000, false);
       if (token !== state.mpdPlayToken) return;
 
+      const resolvedTitle = String(resolved.details?.title || "").trim();
       if (
-        resolved.details?.title &&
+        resolvedTitle &&
+        !/^physics wallah lecture$/i.test(resolvedTitle) &&
         (!playback.title || /^lecture(\s+video)?$/i.test(playback.title.trim()))
       ) {
-        playback.title = resolved.details.title;
+        playback.title = resolvedTitle;
         if (el.videoModalTitle) {
-          el.videoModalTitle.textContent = resolved.details.title;
+          el.videoModalTitle.textContent = resolvedTitle;
         }
       }
 
       const injected = [];
-      // Always play the RAW upstream CDN URL (Bunny CDN via /api/bunny-proxy, or direct CloudFront)
-      // Never route video playback through Novex's /stream/*.m3u8 relay.
-      if (resolved.rawBunnyUrl) {
-        if (resolved.isTestwaveOrBunny || /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(resolved.rawBunnyUrl)) {
-          const proxiedBunny = buildBunnyProxyUrl(resolved.rawBunnyUrl);
+      // Play the raw upstream CDN URL (Bunny/Testwave via /api/bunny-proxy, or CloudFront/HLS/DASH via buildPlaybackSteps)
+      if (resolved.rawStreamUrl) {
+        if (
+          resolved.isTestwaveOrBunny ||
+          /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(resolved.rawStreamUrl)
+        ) {
+          const proxiedBunny = buildBunnyProxyUrl(resolved.rawStreamUrl);
           injected.push({
             engine: "hls-direct",
             url: proxiedBunny,
-            copyUrl: resolved.rawBunnyUrl,
+            copyUrl: resolved.rawStreamUrl,
             longFragTimeout: true,
           });
           injected.push({
             engine: "native-direct",
             url: proxiedBunny,
-            copyUrl: resolved.rawBunnyUrl,
+            copyUrl: resolved.rawStreamUrl,
             longFragTimeout: true,
           });
         } else {
-          injected.push(...buildPlaybackSteps([{ url: resolved.rawBunnyUrl }]));
+          injected.push(...buildPlaybackSteps([{ url: resolved.rawStreamUrl }]));
         }
       }
       const uniqueInjected = injected.filter(
@@ -2863,7 +2817,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
         steps.splice(stepIndex + 1, 0, ...uniqueInjected);
       }
     } catch (err) {
-      console.warn("Novex stream relay fallback failed:", err);
+      console.warn("/url1/stream-url lookup failed:", err);
       if (token !== state.mpdPlayToken) return;
     }
     advanceToNextPlaybackStep(token);
@@ -2926,17 +2880,17 @@ if (el.retryUnplayableBtn) {
     state.proxyVerified = false;
     const { batchId, subjectId, lectureId } = state.activePlayback;
     if (batchId && lectureId) {
-      novexStreamCache.delete(getNovexCacheKey(batchId, subjectId, lectureId));
-      state.activePlayback.novexPrefetchPromise = resolveAndFetchNovexStream(
+      streamUrlCache.delete(getStreamUrlCacheKey(batchId, subjectId, lectureId));
+      state.activePlayback.streamPrefetchPromise = resolveAndFetchStreamUrl(
         batchId,
         subjectId,
         lectureId,
         20000,
         true,
       );
-      state.activePlayback.novexPrefetchPromise.catch(() => {});
+      state.activePlayback.streamPrefetchPromise.catch(() => {});
     } else {
-      state.activePlayback.novexPrefetchPromise = null;
+      state.activePlayback.streamPrefetchPromise = null;
     }
     runPlaybackStep(0);
   });
@@ -2998,33 +2952,22 @@ window.playVideoDirect = async function (
   const steps = [];
   let initialCopyUrl = metadataFallbackUrl || "";
 
-  // Kick off Novex stream lookup immediately (uses cache / in-flight hover prefetch if already started)
-  let novexPrefetchPromise = null;
+  // Kick off /url1/stream-url lookup immediately (uses cache / in-flight hover prefetch if already started)
+  let streamPrefetchPromise = null;
   if (batchId && lectureId) {
-    novexPrefetchPromise = resolveAndFetchNovexStream(batchId, subjectId, lectureId, 20000, false);
-    novexPrefetchPromise.catch(() => {});
+    streamPrefetchPromise = resolveAndFetchStreamUrl(batchId, subjectId, lectureId, 20000, false);
+    streamPrefetchPromise.catch(() => {});
   }
 
   if (batchId && lectureId) {
-    if (ENABLE_URL1_ENDPOINT) {
-      // Optional /url1 endpoint (currently disabled via ENABLE_URL1_ENDPOINT = false)
-      steps.push({
-        engine: "url1-fallback",
-        batchId,
-        subjectId,
-        lectureId,
-        metadataFallbackUrl,
-        url: "",
-        copyUrl: initialCopyUrl,
-      });
-    } else if (metadataFallbackUrl && /bunny-cdn|testwave\.cc/i.test(metadataFallbackUrl)) {
+    if (metadataFallbackUrl && /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(metadataFallbackUrl)) {
       // Instant playback if item metadata already contains a raw Bunny CDN URL
       steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
     }
 
-    // Direct Novex -> raw Bunny CDN (/api/bunny-proxy) resolution (zero /url1 wait)
+    // Direct apipw /url1/stream-url -> raw Bunny CDN (/api/bunny-proxy) or direct CDN resolution
     steps.push({
-      engine: "novex-relay",
+      engine: "stream-url-api",
       batchId,
       subjectId,
       lectureId,
@@ -3033,9 +2976,8 @@ window.playVideoDirect = async function (
     });
 
     if (
-      !ENABLE_URL1_ENDPOINT &&
       metadataFallbackUrl &&
-      !/bunny-cdn|testwave\.cc/i.test(metadataFallbackUrl)
+      !/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(metadataFallbackUrl)
     ) {
       steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
     }
@@ -3059,7 +3001,7 @@ window.playVideoDirect = async function (
     duration,
     copyUrl: initialCopyUrl,
     streamUrl: initialCopyUrl,
-    novexPrefetchPromise,
+    streamPrefetchPromise,
     steps,
     stepIndex: 0,
     currentStepEngine: "",
