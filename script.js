@@ -324,38 +324,22 @@ function hideUnplayableOverlay() {
 }
 
 function buildLectureDownloaderUrl(activeStreamUrl) {
-  const link = String(activeStreamUrl || "").trim();
-  if (!link) return "";
+  let targetUrl = String(activeStreamUrl || "").trim();
+  if (!targetUrl) return "";
 
-  let actualUrl = link;
-  try {
-    const urlObj = new URL(link, window.location.href);
-    const dnurl = urlObj.searchParams.get("dnurl");
-    if (dnurl) {
-      try {
-        actualUrl = /^https?%3A/i.test(dnurl) ? decodeURIComponent(dnurl) : dnurl;
-      } catch {
-        actualUrl = dnurl;
-      }
-    }
-  } catch {
-    return link;
+  // If raw Bunny/Testwave CDN URL was passed, wrap with the active cdn.lrnt1-5 worker
+  if (
+    getBunnyWorkerIndexFromUrl(targetUrl) < 0 &&
+    /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(targetUrl)
+  ) {
+    targetUrl = buildBunnyWorkerUrl(targetUrl, pickInitialBunnyWorkerIndex());
   }
 
-  let actualPathname = "";
-  try {
-    actualPathname = new URL(actualUrl, window.location.href).pathname.toLowerCase();
-  } catch {
-    return actualUrl;
-  }
-
-  // ONLY redirect to learntopper.in/downloader when the real underlying target is a .m3u8 playlist
-  if (actualPathname.endsWith(".m3u8")) {
-    return `${LECTURE_DOWNLOADER_BASE}${link}`;
-  }
-
-  // Non-.m3u8 targets (.docx, .pdf, .zip, .mp4, etc.) open/download directly from the signed CDN URL
-  return actualUrl;
+  // learntopper.in/downloader runs decodeURIComponent(location.search.substring(1)) once.
+  // Escaping "%" -> "%25" keeps the URL readable (?https://cdn.lrntX.workers.dev/stream.m3u8?dnurl=...)
+  // while preserving nested %3F / %26 inside dnurl (Policy, Signature, Key-Pair-Id) intact after decoding.
+  const safeQueryTarget = targetUrl.replace(/%/g, "%25").replace(/#/g, "%23");
+  return `${LECTURE_DOWNLOADER_BASE}${safeQueryTarget}`;
 }
 
 function hidePlayerDownloadBtn() {
