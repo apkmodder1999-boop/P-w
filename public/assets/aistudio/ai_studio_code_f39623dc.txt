@@ -1,0 +1,389 @@
+/**
+ * Cloudflare Worker Proxy & Instant Player for Bunny CDN / Testwave HLS URLs
+ *
+ * Routes:
+ *   GET /                                          -> Built-in player UI (paste CDN URL & play)
+ *   GET /play?dnurl=<encoded_cdn_url>              -> Instant browser playback page
+ *   GET /stream.m3u8?dnurl=<encoded_cdn_url>       -> Rewritten HLS playlist (Hls.js, Video.js, Safari, MPV)
+ *   GET /stream.ts?dnurl=<encoded_cdn_url>         -> Continuous MPEG-TS stream (VLC, MX Player, ExoPlayer)
+ *   GET /segment?dnurl=<encoded_segment_url>       -> Streaming segment proxy with Range & stealth headers
+ *   GET /key?dnurl=<encoded_key_url>               -> AES-128 key proxy with stealth headers
+ *
+ * Optional query param:
+ *   &referer=https%3A%2F%2Fvidcloud.eu.org%2F      (defaults to https://vidcloud.eu.org/)
+ */
+
+const DEFAULT_REFERER = 'https://vidcloud.eu.org/';
+const DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': '*',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+};
+
+function buildHeaders(refererInput, extra = {}, profile = 'chrome-cors') {
+  const referer = (refererInput || DEFAULT_REFERER).trim();
+  let origin = 'https://vidcloud.eu.org';
+  try {
+    origin = new URL(referer).origin;
+  } catch {}
+
+  if (profile === 'minimal') {
+    return {
+      'User-Agent': DEFAULT_UA,
+      Accept: '*/*',
+      ...extra,
+    };
+  }
+
+  if (profile === 'referer-only') {
+    return {
+      'User-Agent': DEFAULT_UA,
+      Accept: '*/*',
+      Referer: referer,
+      ...extra,
+    };
+  }
+
+  // Exact Chrome CORS fetch-metadata profile required by Bunny / Testwave CDN
+  return {
+    'User-Agent': DEFAULT_UA,
+    Accept: '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Referer: referer,
+    Origin: origin,
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'cross-site',
+    ...extra,
+  };
+}
+
+async function fetchWithStealth(targetUrl, referer, extra = {}) {
+  const profiles = ['chrome-cors', 'referer-only', 'minimal'];
+  let lastResp;
+
+  for (const profile of profiles) {
+    const resp = await fetch(targetUrl, {
+      method: 'GET',
+      headers: buildHeaders(referer, extra, profile),
+      redirect: 'follow',
+    });
+    lastResp = resp;
+    if (resp.ok || resp.status === 206) return resp;
+    if (resp.status !== 403 && resp.status !== 401 && resp.status !== 400) break;
+    try {
+      await resp.body?.cancel();
+    } catch {}
+  }
+
+  return lastResp;
+}
+
+function resolveChildUrl(childRef, parentUrl) {
+  const resolved = new URL(childRef.trim(), parentUrl);
+  try {
+    const parent = new URL(parentUrl);
+    if (!resolved.search && parent.search) {
+      for (const key of ['Policy', 'Signature', 'Key-Pair-Id', 'token', 'expires']) {
+        const val = parent.searchParams.get(key);
+        if (val) resolved.searchParams.set(key, val);
+      }
+    }
+  } catch {}
+  return resolved.toString();
+}
+
+function makeProxyUrl(workerOrigin, path, targetUrl, referer, extra = {}) {
+  const params = new URLSearchParams();
+  params.set('dnurl', targetUrl);
+  if (referer && referer !== DEFAULT_REFERER) {
+    params.set('referer', referer);
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    params.set(k, v);
+  }
+  return `${workerOrigin}${path}?${params.toString()}`;
+}
+
+function rewriteManifest(manifestText, baseUrl, workerOrigin, referer) {
+  const lines = manifestText.split(/\r?\n/);
+  const isMaster = lines.some((l) => l.trim().startsWith('#EXT-X-STREAM-INF'));
+  let nextIsVariant = false;
+
+  return lines
+    .map((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return rawLine;
+
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        nextIsVariant = true;
+        return line;
+      }
+
+      if (line.startsWith('#EXT-X-KEY:')) {
+        return line.replace(/URI="([^"]+)"/i, (_, uri) => {
+          const abs = resolveChildUrl(uri, baseUrl);
+          return `URI="${makeProxyUrl(workerOrigin, '/key', abs, referer)}"`;
+        });
+      }
+
+      if (line.startsWith('#EXT-X-MAP:')) {
+        return line.replace(/URI="([^"]+)"/i, (_, uri) => {
+          const abs = resolveChildUrl(uri, baseUrl);
+          return `URI="${makeProxyUrl(workerOrigin, '/segment', abs, referer, { init: '1' })}"`;
+        });
+      }
+
+      if (line.startsWith('#EXT-X-MEDIA:')) {
+        return line.replace(/URI="([^"]+)"/i, (_, uri) => {
+          const abs = resolveChildUrl(uri, baseUrl);
+          return `URI="${makeProxyUrl(workerOrigin, '/stream.m3u8', abs, referer)}"`;
+        });
+      }
+
+      if (line.startsWith('#')) return line;
+
+      const abs = resolveChildUrl(line, baseUrl);
+      if (isMaster || nextIsVariant || /\.m3u8(\?|$)/i.test(abs)) {
+        nextIsVariant = false;
+        return makeProxyUrl(workerOrigin, '/stream.m3u8', abs, referer);
+      }
+
+      return makeProxyUrl(workerOrigin, '/segment', abs, referer);
+    })
+    .join('\n');
+}
+
+function extractSegmentUrls(manifestText, baseUrl) {
+  const urls = [];
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    urls.push(resolveChildUrl(line, baseUrl));
+  }
+  return urls;
+}
+
+function renderPlayerHtml(workerOrigin, initialDnUrl = '', initialReferer = DEFAULT_REFERER) {
+  const safeDn = initialDnUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const safeRef = initialReferer.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Bunny CDN Worker Player</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b0d12; color: #f1f5f9; padding: 20px; }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; }
+    input { flex: 1; min-width: 220px; padding: 10px 12px; border-radius: 8px; border: 1px solid #263043; background: #11151e; color: #f8fafc; font-family: monospace; font-size: 13px; }
+    button { padding: 10px 18px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:hover { background: #3b82f6; }
+    video { width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 10px; border: 1px solid #1e293b; }
+    .links { font-family: monospace; font-size: 12px; color: #94a3b8; word-break: break-all; display: flex; flex-direction: column; gap: 6px; background: #11151e; padding: 12px; border-radius: 8px; border: 1px solid #1e293b; }
+    .links a { color: #60a5fa; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <form class="bar" id="f">
+      <input id="dn" type="url" placeholder="Paste Bunny / Testwave CDN URL (.docx / .m3u8)..." value="${safeDn}" required />
+      <input id="ref" type="url" style="max-width:240px" placeholder="Referer" value="${safeRef}" />
+      <button type="submit">Play CDN</button>
+    </form>
+    <video id="v" controls playsinline></video>
+    <div class="links" id="out">Paste a signed Bunny CDN URL and click Play CDN.</div>
+  </div>
+  <script>
+    const origin = ${JSON.stringify(workerOrigin)};
+    const video = document.getElementById('v');
+    const out = document.getElementById('out');
+    let hls = null;
+
+    function loadStream(dnurl, referer) {
+      if (!dnurl) return;
+      const p = new URLSearchParams({ dnurl });
+      if (referer && referer !== ${JSON.stringify(DEFAULT_REFERER)}) p.set('referer', referer);
+      const m3u8Url = origin + '/stream.m3u8?' + p.toString();
+      const tsUrl = origin + '/stream.ts?' + p.toString();
+
+      out.innerHTML =
+        '<div>HLS: <a href="' + m3u8Url + '" target="_blank">' + m3u8Url + '</a></div>' +
+        '<div>TS (VLC/MX): <a href="' + tsUrl + '" target="_blank">' + tsUrl + '</a></div>';
+
+      if (hls) { hls.destroy(); hls = null; }
+      if (Hls.isSupported()) {
+        hls = new Hls({ enableWorker: true, lowLatencyMode: false, fragLoadingTimeOut: 60000 });
+        hls.loadSource(m3u8Url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = m3u8Url;
+        video.play().catch(() => {});
+      }
+    }
+
+    document.getElementById('f').addEventListener('submit', (e) => {
+      e.preventDefault();
+      loadStream(document.getElementById('dn').value.trim(), document.getElementById('ref').value.trim());
+    });
+
+    if (document.getElementById('dn').value.trim()) {
+      loadStream(document.getElementById('dn').value.trim(), document.getElementById('ref').value.trim());
+    }
+  </script>
+</body>
+</html>`;
+}
+
+export default {
+  async fetch(request) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const reqUrl = new URL(request.url);
+    const workerOrigin = reqUrl.origin;
+    const dnurl =
+      reqUrl.searchParams.get('dnurl') ||
+      reqUrl.searchParams.get('url') ||
+      reqUrl.searchParams.get('sourceUrl') ||
+      '';
+    const referer = reqUrl.searchParams.get('referer') || DEFAULT_REFERER;
+
+    // 0. Built-in browser player page (/play?dnurl=... or / with no dnurl)
+    if (reqUrl.pathname === '/play' || (reqUrl.pathname === '/' && !dnurl)) {
+      return new Response(renderPlayerHtml(workerOrigin, dnurl, referer), {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+
+    if (!dnurl) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Missing ?dnurl=<encoded_cdn_url>' }),
+        { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // 1. Segment or AES-128 Key streaming proxy
+    if (reqUrl.pathname === '/segment' || reqUrl.pathname === '/key') {
+      const extra = {};
+      const range = request.headers.get('Range');
+      if (range) extra.Range = range;
+
+      const upstream = await fetchWithStealth(dnurl, referer, extra);
+      if (!upstream.ok && upstream.status !== 206) {
+        return new Response(`Upstream error HTTP ${upstream.status}`, {
+          status: upstream.status,
+          headers: CORS_HEADERS,
+        });
+      }
+
+      const outHeaders = new Headers(CORS_HEADERS);
+      const isKey = reqUrl.pathname === '/key';
+      const isInit = reqUrl.searchParams.get('init') === '1' || /\.(m4s|mp4)(\?|$)/i.test(dnurl);
+      outHeaders.set(
+        'Content-Type',
+        isKey ? 'application/octet-stream' : isInit ? 'video/mp4' : 'video/mp2t'
+      );
+      outHeaders.set('Accept-Ranges', upstream.headers.get('Accept-Ranges') || 'bytes');
+      outHeaders.set('Cache-Control', 'public, max-age=3600');
+
+      const contentLength = upstream.headers.get('Content-Length');
+      const contentRange = upstream.headers.get('Content-Range');
+      if (contentLength) outHeaders.set('Content-Length', contentLength);
+      if (contentRange) outHeaders.set('Content-Range', contentRange);
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: outHeaders,
+      });
+    }
+
+    // 2. Continuous MPEG-TS relay (/stream.ts?dnurl=...)
+    if (reqUrl.pathname === '/stream.ts') {
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'video/mp2t' },
+        });
+      }
+
+      const manifestResp = await fetchWithStealth(dnurl, referer);
+      if (!manifestResp.ok) {
+        return new Response(`Manifest error HTTP ${manifestResp.status}`, {
+          status: manifestResp.status,
+          headers: CORS_HEADERS,
+        });
+      }
+
+      const text = await manifestResp.text();
+      const segments = extractSegmentUrls(text, manifestResp.url || dnurl);
+      const { readable, writable } = new TransformStream();
+
+      (async () => {
+        const writer = writable.getWriter();
+        try {
+          for (const segUrl of segments) {
+            const segResp = await fetchWithStealth(segUrl, referer);
+            if (!segResp.ok || !segResp.body) continue;
+            const reader = segResp.body.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              await writer.write(value);
+            }
+          }
+        } catch {
+          // client closed or upstream aborted
+        } finally {
+          try {
+            await writer.close();
+          } catch {}
+        }
+      })();
+
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'video/mp2t',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+
+    // 3. Rewritten HLS playlist (/stream.m3u8?dnurl=... or /?dnurl=...)
+    const upstream = await fetchWithStealth(dnurl, referer);
+    if (!upstream.ok) {
+      const errBody = await upstream.text().catch(() => '');
+      return new Response(errBody || `Upstream error HTTP ${upstream.status}`, {
+        status: upstream.status,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    const rawText = await upstream.text();
+    const rawFlag = reqUrl.searchParams.get('raw') === 'true' || reqUrl.searchParams.get('raw') === '1';
+    const output = rawFlag
+      ? rawText
+      : rewriteManifest(rawText, upstream.url || dnurl, workerOrigin, referer);
+
+    return new Response(output, {
+      status: 200,
+      headers: {
+        ...CORS_HEADERS,
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+      },
+    });
+  },
+};
