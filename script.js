@@ -17,6 +17,7 @@ const BUNNY_CDN_WORKERS = [
   "https://cdn.lrnt4.workers.dev",
   "https://cdn.lrnt5.workers.dev",
 ];
+const LECTURE_DOWNLOADER_BASE = "https://learntopper.in/downloader?";
 const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt1.workers.dev",
   "https://stream.lrnt2.workers.dev",
@@ -212,6 +213,7 @@ const el = {
   copyUnplayableUrlBtn: document.getElementById("copyUnplayableUrlBtn"),
   retryUnplayableBtn: document.getElementById("retryUnplayableBtn"),
   playerDurationText: document.getElementById("playerDurationText"),
+  playerDownloadBtn: document.getElementById("playerDownloadBtn"),
   playerCopyUrlBtn: document.getElementById("playerCopyUrlBtn"),
   playerCopyUrlLabel: document.getElementById("playerCopyUrlLabel"),
   // PDF Modal
@@ -321,7 +323,60 @@ function hideUnplayableOverlay() {
   }
 }
 
+function buildLectureDownloaderUrl(activeStreamUrl) {
+  const link = String(activeStreamUrl || "").trim();
+  if (!link) return "";
+
+  let actualUrl = link;
+  try {
+    const urlObj = new URL(link, window.location.href);
+    const dnurl = urlObj.searchParams.get("dnurl");
+    if (dnurl) {
+      try {
+        actualUrl = /^https?%3A/i.test(dnurl) ? decodeURIComponent(dnurl) : dnurl;
+      } catch {
+        actualUrl = dnurl;
+      }
+    }
+  } catch {
+    return link;
+  }
+
+  let actualPathname = "";
+  try {
+    actualPathname = new URL(actualUrl, window.location.href).pathname.toLowerCase();
+  } catch {
+    return actualUrl;
+  }
+
+  // ONLY redirect to learntopper.in/downloader when the real underlying target is a .m3u8 playlist
+  if (actualPathname.endsWith(".m3u8")) {
+    return `${LECTURE_DOWNLOADER_BASE}${link}`;
+  }
+
+  // Non-.m3u8 targets (.docx, .pdf, .zip, .mp4, etc.) open/download directly from the signed CDN URL
+  return actualUrl;
+}
+
+function hidePlayerDownloadBtn() {
+  if (!el.playerDownloadBtn) return;
+  el.playerDownloadBtn.style.display = "none";
+  el.playerDownloadBtn.setAttribute("href", "#");
+}
+
+function showPlayerDownloadBtn(activeStreamUrl) {
+  if (!el.playerDownloadBtn) return;
+  const redirectUrl = buildLectureDownloaderUrl(activeStreamUrl);
+  if (!redirectUrl) {
+    hidePlayerDownloadBtn();
+    return;
+  }
+  el.playerDownloadBtn.setAttribute("href", redirectUrl);
+  el.playerDownloadBtn.style.display = "inline-flex";
+}
+
 function showUnplayableOverlay(streamUrl, reason) {
+  hidePlayerDownloadBtn();
   if (state.hlsInstance) {
     state.hlsInstance.destroy();
     state.hlsInstance = null;
@@ -2282,6 +2337,7 @@ function playHlsStep(
   const hideSpinnerOnceReady = () => {
     if (token !== state.mpdPlayToken) return;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+    showPlayerDownloadBtn(hlsUrl);
     syncSingleVideoResolution();
     if (el.mainVideoPlayer) {
       el.mainVideoPlayer.removeEventListener("loadeddata", hideSpinnerOnceReady);
@@ -2394,6 +2450,7 @@ function playHlsStep(
 
   const switchToNextProxy = (httpCode = 0) => {
     stepExited = true;
+    hidePlayerDownloadBtn();
     cleanupMediaListeners();
     if (httpCode === 0 || httpCode === 429 || httpCode >= 500) {
       markStreamProxyCooldown(proxyIndex, httpCode === 429 ? 90000 : 30000);
@@ -2418,6 +2475,7 @@ function playHlsStep(
 
   const switchToNextBunnyWorker = (httpCode = 0) => {
     stepExited = true;
+    hidePlayerDownloadBtn();
     cleanupMediaListeners();
     if (httpCode === 0 || httpCode === 403 || httpCode === 429 || httpCode >= 500) {
       markBunnyWorkerCooldown(bunnyWorkerIdx, httpCode === 429 ? 90000 : 30000);
@@ -2619,6 +2677,7 @@ async function playShakaStep(
       updateSingleSourceQualityLabel("Original");
     }
 
+    showPlayerDownloadBtn(rawMpdUrl);
     el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
     el.mainVideoPlayer.play().catch(() => {});
   } catch (shakaErr) {
@@ -2749,6 +2808,7 @@ async function playDashJsStep(rawMpdUrl, token, proxyIndex = pickInitialProxyInd
         updateSingleSourceQualityLabel("Original");
       }
 
+      showPlayerDownloadBtn(rawMpdUrl);
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
     });
@@ -2792,6 +2852,7 @@ function playNativeDirectStep(streamUrl, token, timeoutMs = 6500) {
     if (ok) {
       state.qualityMode = { type: "single" };
       if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+      showPlayerDownloadBtn(streamUrl);
       updateSingleSourceQualityLabel("Native");
       el.mainVideoPlayer.playbackRate = state.currentSpeed || 1;
       el.mainVideoPlayer.play().catch(() => {});
@@ -2837,6 +2898,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
   }
 
   hideUnplayableOverlay();
+  hidePlayerDownloadBtn();
   if (el.playerQualityContainer) el.playerQualityContainer.style.display = "inline-flex";
   if (el.playerSpeedContainer) el.playerSpeedContainer.style.display = "inline-flex";
   if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "grid";
@@ -2998,6 +3060,7 @@ window.playVideoDirect = async function (
   el.videoLoadingSpinner.style.display = "grid";
 
   if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
+  hidePlayerDownloadBtn();
   if (el.playerCopyUrlBtn) el.playerCopyUrlBtn.style.display = "none";
 
   if (el.playerDurationText) {
@@ -3181,6 +3244,7 @@ el.closeVideoBtn.addEventListener("click", () => {
   state.mpdPlayToken += 1;
   el.videoModal.style.display = "none";
   hideUnplayableOverlay();
+  hidePlayerDownloadBtn();
   destroyActivePlayers();
   if (el.mainVideoPlayer) {
     el.mainVideoPlayer.style.display = "none";

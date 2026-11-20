@@ -811,6 +811,18 @@ body {
   border-color: var(--primary);
 }
 
+.toolbar-download-btn {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.toolbar-download-btn:hover {
+  background: rgba(34, 197, 94, 0.2);
+  color: #16a34a;
+  border-color: #22c55e;
+}
+
 /* Unplayable URL Overlay */
 .video-unplayable-overlay {
   position: absolute;
