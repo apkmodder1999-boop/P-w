@@ -359,7 +359,20 @@ function showPlayerDownloadBtn(activeStreamUrl) {
   el.playerDownloadBtn.style.display = "inline-flex";
 }
 
-function showUnplayableOverlay(streamUrl, reason) {
+function encodeAttrArg(value) {
+  return encodeURIComponent(String(value ?? "")).replace(/'/g, "%27");
+}
+
+function safeDecodeURIComponent(value) {
+  const s = String(value ?? "");
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function showUnplayableOverlay(streamUrl, reason, rawApiResponse = "") {
   hidePlayerDownloadBtn();
   if (state.hlsInstance) {
     state.hlsInstance.destroy();
@@ -369,11 +382,22 @@ function showUnplayableOverlay(streamUrl, reason) {
     el.mainVideoPlayer.pause();
     el.mainVideoPlayer.style.display = "none";
   }
-  if (el.unplayableReasonText && reason) {
-    el.unplayableReasonText.textContent = reason;
+  if (el.unplayableReasonText) {
+    if (rawApiResponse) {
+      el.unplayableReasonText.textContent = rawApiResponse;
+      el.unplayableReasonText.classList.add("is-api-error");
+    } else {
+      el.unplayableReasonText.textContent =
+        reason || "This stream URL cannot be played directly in the browser player.";
+      el.unplayableReasonText.classList.remove("is-api-error");
+    }
   }
+  const urlBox = el.unplayableUrlInput?.closest(".unplayable-url-box");
   if (el.unplayableUrlInput) {
     el.unplayableUrlInput.value = streamUrl || "";
+  }
+  if (urlBox) {
+    urlBox.style.display = streamUrl ? "flex" : "none";
   }
   if (el.copyUnplayableUrlBtn) {
     el.copyUnplayableUrlBtn.textContent = "Copy URL";
@@ -1142,7 +1166,7 @@ async function renderTopicContentView(batchId, subjectId, rawTopicId) {
       ${tabs
         .map(
           (t) =>
-            `<button class="tab-btn ${state.currentTab === t.key ? "active" : ""}" type="button" onclick="selectTab('${t.key}', '${batchId}', '${subjectId}', '${encodeURIComponent(topicId)}')">${t.label}</button>`,
+            `<button class="tab-btn ${state.currentTab === t.key ? "active" : ""}" type="button" onclick="selectTab('${t.key}', '${encodeAttrArg(batchId)}', '${encodeAttrArg(subjectId)}', '${encodeAttrArg(topicId)}')">${t.label}</button>`,
         )
         .join("")}
     </div>
@@ -1172,9 +1196,13 @@ async function renderTopicContentView(batchId, subjectId, rawTopicId) {
   await fetchAndRenderContentPage(1);
 }
 
-window.selectTab = function (tabKey, batchId, subjectId, encodedTopicId) {
+window.selectTab = function (tabKey, encodedBatchId, encodedSubjectId, encodedTopicId) {
   state.currentTab = tabKey;
-  renderTopicContentView(batchId, subjectId, encodedTopicId);
+  renderTopicContentView(
+    safeDecodeURIComponent(encodedBatchId),
+    safeDecodeURIComponent(encodedSubjectId),
+    encodedTopicId,
+  );
 };
 
 async function fetchAndRenderContentPage(page) {
@@ -1343,10 +1371,10 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
                       <span class="note-card-date">${escapeHtml(att.createdAt ? formatUploadedDate(att.createdAt) : "PDF Document")}</span>
                     </div>
                     <div class="note-card-actions">
-                      <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeURIComponent(att.title)}', '${encodeURIComponent(att.url)}')">
+                      <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeAttrArg(att.title)}', '${encodeAttrArg(att.url)}')">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                       </button>
-                      <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(att.title)}', '${encodeURIComponent(att.url)}')">
+                      <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(att.title)}', '${encodeAttrArg(att.url)}')">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                       </button>
                     </div>
@@ -1404,9 +1432,9 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
           <button
             class="btn btn-primary"
             type="button"
-            onpointerdown="prefetchLectureStream('${batchId}', '${escapeHtml(data._id || scheduleId)}', '${encodeURIComponent(cleanSubjectId)}')"
-            onmouseenter="prefetchLectureStream('${batchId}', '${escapeHtml(data._id || scheduleId)}', '${encodeURIComponent(cleanSubjectId)}')"
-            onclick="playVideoDirect('${batchId}', '${escapeHtml(data._id || scheduleId)}', '${encodeURIComponent(title)}', '${escapeHtml(videoDetailsId)}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}', '${encodeURIComponent(cleanSubjectId)}')"
+            onpointerdown="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(cleanSubjectId)}')"
+            onmouseenter="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(cleanSubjectId)}')"
+            onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(cleanSubjectId)}')"
           >
             ▶ Watch Lecture
           </button>
@@ -1468,9 +1496,9 @@ function renderContentsList(container) {
               <button
                 class="btn btn-primary"
                 type="button"
-                onpointerdown="prefetchLectureStream('${batchId}', '${lectureId}', '${encodeURIComponent(decodeURIComponent(subjectId || ""))}')"
-                onmouseenter="prefetchLectureStream('${batchId}', '${lectureId}', '${encodeURIComponent(decodeURIComponent(subjectId || ""))}')"
-                onclick="playVideoDirect('${batchId}', '${lectureId}', '${encodeURIComponent(title)}', '${videoDetailsId}', '${encodeURIComponent(duration)}', '${encodeURIComponent(fallbackUrl)}', '${encodeURIComponent(decodeURIComponent(subjectId || ""))}')"
+                onpointerdown="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
+                onmouseenter="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
+                onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
               >
                 ▶ Play
               </button>
@@ -1549,10 +1577,10 @@ function renderContentsList(container) {
             ${
               pdfUrl
                 ? `
-                  <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                   </button>
-                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeURIComponent(displayTitle)}', '${encodeURIComponent(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   </button>
                 `
@@ -1582,8 +1610,8 @@ function renderContentsList(container) {
 
 // Direct Download from Card icon
 window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
-  const title = decodeURIComponent(encodedTitle);
-  const url = decodeURIComponent(encodedUrl);
+  const title = safeDecodeURIComponent(encodedTitle);
+  const url = safeDecodeURIComponent(encodedUrl);
   const filename = cleanPdfFilename(title);
 
   try {
@@ -1965,11 +1993,18 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
     });
     clearTimeout(timer);
     const rawText = (await res.text()).trim();
+    const makeApiError = (message, rawBody = rawText) => {
+      const apiErr = new Error(message);
+      apiErr.httpStatus = res.status;
+      apiErr.rawApiResponse = rawBody || `HTTP ${res.status} ${res.statusText || ""}`.trim();
+      return apiErr;
+    };
+
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+      throw makeApiError(rawText || `HTTP ${res.status}`);
     }
     if (!rawText) {
-      throw new Error("Stream resolver returned an empty response");
+      throw makeApiError("Stream resolver returned an empty response", `HTTP ${res.status} (empty body)`);
     }
 
     let data = null;
@@ -1983,7 +2018,10 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
 
     if (data && typeof data === "object") {
       if (data.success === false) {
-        throw new Error(data.error || data.message || "Stream API returned unsuccessful response");
+        throw makeApiError(
+          data.error || data.message || "Stream API returned unsuccessful response",
+          rawText,
+        );
       }
       const rawStreamUrl = normalizeStreamUrl(
         data.rawTestwaveUrl ||
@@ -1995,7 +2033,10 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
           "",
       );
       if (!rawStreamUrl) {
-        throw new Error(data.error || data.message || "Stream resolver returned no stream URL");
+        throw makeApiError(
+          data.error || data.message || "Stream resolver returned no stream URL",
+          rawText,
+        );
       }
       return {
         rawStreamUrl,
@@ -2011,7 +2052,7 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
     // Plain-text URL fallback
     const plainUrl = normalizeStreamUrl(rawText);
     if (!plainUrl) {
-      throw new Error("Stream resolver returned an invalid URL");
+      throw makeApiError("Stream resolver returned an invalid URL", rawText);
     }
     return {
       rawStreamUrl: plainUrl,
@@ -2021,6 +2062,9 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
     };
   } catch (err) {
     clearTimeout(timer);
+    if (err && !err.rawApiResponse) {
+      err.rawApiResponse = err.message || String(err);
+    }
     throw err;
   }
 }
@@ -2085,9 +2129,11 @@ function resolveAndFetchStreamUrl(
   return req;
 }
 
-window.prefetchLectureStream = function (batchId, lectureId, encodedSubjectId = "") {
+window.prefetchLectureStream = function (encodedBatchId, encodedLectureId, encodedSubjectId = "") {
+  const batchId = safeDecodeURIComponent(encodedBatchId);
+  const lectureId = safeDecodeURIComponent(encodedLectureId);
   if (!batchId || !lectureId) return;
-  const subjectId = decodeURIComponent(
+  const subjectId = safeDecodeURIComponent(
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
   ensureHlsLoaded();
@@ -2863,9 +2909,11 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
   if (stepIndex >= steps.length) {
     if (expectedToken !== null && expectedToken !== state.mpdPlayToken) return;
     if (el.videoLoadingSpinner) el.videoLoadingSpinner.style.display = "none";
+    const apiErrText = playback.lastApiError || "";
     showUnplayableOverlay(
       playback.copyUrl || playback.streamUrl || "",
       "All fallback players and stream proxies failed in this browser. You can retry or copy the URL for VLC / MX Player / 1DM.",
+      apiErrText,
     );
     return;
   }
@@ -2930,6 +2978,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
     } catch (err) {
       console.warn("/url1/stream-url lookup failed:", err);
       if (token !== state.mpdPlayToken) return;
+      playback.lastApiError = err?.rawApiResponse || err?.message || String(err);
     }
     advanceToNextPlaybackStep(token);
     return;
@@ -2991,6 +3040,7 @@ if (el.retryUnplayableBtn) {
     state.proxyVerified = false;
     state.bunnyWorkerCooldownUntil = new Array(BUNNY_CDN_WORKERS.length).fill(0);
     state.bunnyWorkerIndex = 0;
+    state.activePlayback.lastApiError = "";
     const { batchId, subjectId, lectureId } = state.activePlayback;
     if (batchId && lectureId) {
       streamUrlCache.delete(getStreamUrlCacheKey(batchId, subjectId, lectureId));
@@ -3023,18 +3073,21 @@ if (el.playerCopyUrlBtn) {
 }
 
 window.playVideoDirect = async function (
-  batchId,
-  lectureId,
+  encodedBatchId,
+  encodedLectureId,
   encodedTitle,
-  _videoDetailsId = "",
+  encodedVideoDetailsId = "",
   encodedDuration = "",
   encodedFallbackUrl = "",
   encodedSubjectId = "",
 ) {
-  const title = decodeURIComponent(encodedTitle);
-  const duration = decodeURIComponent(encodedDuration || "");
-  const fallbackUrl = decodeURIComponent(encodedFallbackUrl || "");
-  const subjectId = decodeURIComponent(
+  const batchId = safeDecodeURIComponent(encodedBatchId);
+  const lectureId = safeDecodeURIComponent(encodedLectureId);
+  const _videoDetailsId = safeDecodeURIComponent(encodedVideoDetailsId || "");
+  const title = safeDecodeURIComponent(encodedTitle);
+  const duration = safeDecodeURIComponent(encodedDuration || "");
+  const fallbackUrl = safeDecodeURIComponent(encodedFallbackUrl || "");
+  const subjectId = safeDecodeURIComponent(
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
 
@@ -3116,6 +3169,7 @@ window.playVideoDirect = async function (
     copyUrl: initialCopyUrl,
     streamUrl: initialCopyUrl,
     streamPrefetchPromise,
+    lastApiError: "",
     steps,
     stepIndex: 0,
     currentStepEngine: "",
@@ -3244,8 +3298,8 @@ el.videoModal.addEventListener("click", (e) => {
 
 // PDF Dialog Logic
 window.openPdfDialog = function (encodedTitle, encodedUrl) {
-  const title = decodeURIComponent(encodedTitle);
-  const url = decodeURIComponent(encodedUrl);
+  const title = safeDecodeURIComponent(encodedTitle);
+  const url = safeDecodeURIComponent(encodedUrl);
   const filename = cleanPdfFilename(title);
 
   state.activePdf = { title, url, filename };

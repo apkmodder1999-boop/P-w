@@ -872,6 +872,22 @@ body {
   font-size: 0.78rem;
   color: var(--text-muted);
   line-height: 1.45;
+  word-break: break-word;
+}
+
+.unplayable-reason.is-api-error {
+  width: 100%;
+  text-align: left;
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+  color: #fca5a5;
+  background: var(--surface-2);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+  max-height: 150px;
+  overflow: auto;
 }
 
 .unplayable-url-box {
