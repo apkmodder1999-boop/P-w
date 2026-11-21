@@ -323,17 +323,26 @@ function hideUnplayableOverlay() {
   }
 }
 
-function buildLectureDownloaderUrl(activeStreamUrl) {
-  let targetUrl = String(activeStreamUrl || "").trim();
-  if (!targetUrl) return "";
+function isBunnyOrTestwaveUrl(url) {
+  if (!url) return false;
+  return /bunny-cdn|testwave\.cc|b-cdn\.net|\.de5\.net|\.(docx|pdf)\?.*(Policy=|Signature=|Key-Pair-Id=)/i.test(
+    String(url),
+  );
+}
 
-  // If raw Bunny/Testwave CDN URL was passed, wrap with the active cdn.lrnt1-5 worker
-  if (
-    getBunnyWorkerIndexFromUrl(targetUrl) < 0 &&
-    /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(targetUrl)
-  ) {
-    targetUrl = buildBunnyWorkerUrl(targetUrl, pickInitialBunnyWorkerIndex());
+function toPlayableWorkerCopyUrl(url) {
+  const clean = String(url || "").trim();
+  if (!clean) return "";
+  if (getBunnyWorkerIndexFromUrl(clean) >= 0) return clean;
+  if (isBunnyOrTestwaveUrl(clean)) {
+    return buildBunnyWorkerUrl(clean, pickInitialBunnyWorkerIndex());
   }
+  return clean;
+}
+
+function buildLectureDownloaderUrl(activeStreamUrl) {
+  const targetUrl = toPlayableWorkerCopyUrl(activeStreamUrl);
+  if (!targetUrl) return "";
 
   // learntopper.in/downloader runs decodeURIComponent(location.search.substring(1)) once.
   // Escaping "%" -> "%25" keeps the URL readable (?https://cdn.lrntX.workers.dev/stream.m3u8?dnurl=...)
@@ -392,12 +401,13 @@ function showUnplayableOverlay(streamUrl, reason, rawApiResponse = "") {
       el.unplayableReasonText.classList.remove("is-api-error");
     }
   }
+  const displayStreamUrl = toPlayableWorkerCopyUrl(streamUrl || "");
   const urlBox = el.unplayableUrlInput?.closest(".unplayable-url-box");
   if (el.unplayableUrlInput) {
-    el.unplayableUrlInput.value = streamUrl || "";
+    el.unplayableUrlInput.value = displayStreamUrl;
   }
   if (urlBox) {
-    urlBox.style.display = streamUrl ? "flex" : "none";
+    urlBox.style.display = displayStreamUrl ? "flex" : "none";
   }
   if (el.copyUnplayableUrlBtn) {
     el.copyUnplayableUrlBtn.textContent = "Copy URL";
@@ -1686,17 +1696,18 @@ function buildBunnyPlaybackSteps(rawBunnyUrl) {
     {
       engine: "hls-direct",
       url: primaryWorkerUrl,
-      copyUrl: rawBunnyUrl,
+      copyUrl: primaryWorkerUrl,
       longFragTimeout: true,
     },
   ];
   // Safari/iOS native HLS fallback across the worker pool
   for (let offset = 0; offset < BUNNY_CDN_WORKERS.length; offset++) {
     const idx = (workerIdx + offset) % BUNNY_CDN_WORKERS.length;
+    const workerUrl = buildBunnyWorkerUrl(rawBunnyUrl, idx);
     steps.push({
       engine: "native-direct",
-      url: buildBunnyWorkerUrl(rawBunnyUrl, idx),
-      copyUrl: rawBunnyUrl,
+      url: workerUrl,
+      copyUrl: workerUrl,
       longFragTimeout: true,
     });
   }
@@ -1895,7 +1906,7 @@ function buildPlaybackSteps(sources) {
 
     // Raw Bunny CDN / Testwave URLs (.docx/.pdf) require Referer: https://vidcloud.eu.org/.
     // Route through cdn.lrnt1-5.workers.dev with automatic rotation and fallback.
-    if (/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(raw)) {
+    if (isBunnyOrTestwaveUrl(raw)) {
       buildBunnyPlaybackSteps(raw).forEach(pushStep);
       return;
     }
@@ -2045,7 +2056,7 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
         isTestwaveOrBunny:
           Boolean(data.isTestwaveOrBunny) ||
           data.streamType === "testwave" ||
-          /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawStreamUrl),
+          isBunnyOrTestwaveUrl(rawStreamUrl),
       };
     }
 
@@ -2058,7 +2069,7 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
       rawStreamUrl: plainUrl,
       streamType: "",
       details: null,
-      isTestwaveOrBunny: /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(plainUrl),
+      isTestwaveOrBunny: isBunnyOrTestwaveUrl(plainUrl),
     };
   } catch (err) {
     clearTimeout(timer);
@@ -2074,7 +2085,7 @@ function getStreamUrlCacheKey(batchId, subjectId, lectureId) {
 }
 
 function warmBunnyProxyPlaylist(rawBunnyUrl) {
-  if (!rawBunnyUrl || !/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(rawBunnyUrl)) return;
+  if (!rawBunnyUrl || !isBunnyOrTestwaveUrl(rawBunnyUrl)) return;
   try {
     // Pre-warm primary cdn.lrntX.workers.dev edge connection
     fetch(buildBunnyWorkerUrl(rawBunnyUrl), {
@@ -2527,13 +2538,17 @@ function playHlsStep(
       `Bunny worker ${BUNNY_CDN_WORKERS[bunnyWorkerIdx]} failed (${httpCode || "network"}), falling back to ${BUNNY_CDN_WORKERS[nextIdx]}`,
     );
     state.bunnyWorkerIndex = nextIdx;
+    if (state.activePlayback) {
+      state.activePlayback.streamUrl = nextUrl;
+      state.activePlayback.copyUrl = nextUrl;
+    }
     try {
       hls.destroy();
     } catch {
       // ignore
     }
     if (state.hlsInstance === hls) state.hlsInstance = null;
-    playHlsStep(nextUrl, rawTarget || copyUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
+    playHlsStep(nextUrl, nextUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
   };
 
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
@@ -2962,7 +2977,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
       if (resolved.rawStreamUrl) {
         if (
           resolved.isTestwaveOrBunny ||
-          /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(resolved.rawStreamUrl)
+          isBunnyOrTestwaveUrl(resolved.rawStreamUrl)
         ) {
           injected.push(...buildBunnyPlaybackSteps(resolved.rawStreamUrl));
         } else {
@@ -3061,7 +3076,8 @@ if (el.retryUnplayableBtn) {
 
 if (el.playerCopyUrlBtn) {
   el.playerCopyUrlBtn.addEventListener("click", async () => {
-    const url = state.activePlayback?.copyUrl || state.activePlayback?.streamUrl || "";
+    const rawCandidate = state.activePlayback?.copyUrl || state.activePlayback?.streamUrl || "";
+    const url = toPlayableWorkerCopyUrl(rawCandidate);
     const ok = await copyTextToClipboard(url);
     if (el.playerCopyUrlLabel) {
       el.playerCopyUrlLabel.textContent = ok ? "Copied!" : "Copy failed";
@@ -3127,7 +3143,7 @@ window.playVideoDirect = async function (
   }
 
   if (batchId && lectureId) {
-    if (metadataFallbackUrl && /bunny-cdn|testwave\.cc|b-cdn\.net/i.test(metadataFallbackUrl)) {
+    if (metadataFallbackUrl && isBunnyOrTestwaveUrl(metadataFallbackUrl)) {
       // Instant playback if item metadata already contains a raw Bunny CDN URL
       steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
     }
@@ -3144,7 +3160,7 @@ window.playVideoDirect = async function (
 
     if (
       metadataFallbackUrl &&
-      !/bunny-cdn|testwave\.cc|b-cdn\.net/i.test(metadataFallbackUrl)
+      !isBunnyOrTestwaveUrl(metadataFallbackUrl)
     ) {
       steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
     }
