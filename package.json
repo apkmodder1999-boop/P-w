@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite --port 3000 --host 0.0.0.0",
-    "build": "vite build",
+    "build": "node --check script.js && rm -rf dist && mkdir -p dist && cp index.html watch.html style.css script.js dist/",
     "preview": "vite preview --port 3000 --host 0.0.0.0"
   },
   "devDependencies": {

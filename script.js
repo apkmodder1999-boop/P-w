@@ -24,6 +24,7 @@ const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt3.workers.dev",
   "https://stream.lrnt4.workers.dev",
 ];
+const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
 const BATCH_PAGE_SIZE = 48;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
 const PREFERRED_QUALITY_KEY = "pw_preferred_quality";
@@ -419,11 +420,23 @@ function showUnplayableOverlay(streamUrl, reason, rawApiResponse = "") {
 
 // Router: Parse hash route
 function parseHash() {
-  const hash = window.location.hash.replace(/^#\/?/, "") || "";
-  const parts = hash.split("/").filter(Boolean);
+  const rawHash = window.location.hash.replace(/^#\/?/, "") || "";
+  const qIdx = rawHash.indexOf("?");
+  const hashPath = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
+  const hashQuery = qIdx >= 0 ? new URLSearchParams(rawHash.slice(qIdx + 1)) : new URLSearchParams();
+  const parts = hashPath.split("/").filter(Boolean);
 
   if (parts.length === 0) {
     return { view: "batches", params: {} };
+  }
+  if (parts[0] === "quiz" && parts[1]) {
+    return {
+      view: "dppQuiz",
+      params: {
+        testId: safeDecodeURIComponent(parts[1]),
+        title: hashQuery.get("title") || "",
+      },
+    };
   }
   if (parts[0] === "batch" && parts[1] && !parts[2]) {
     return { view: "subjects", params: { batchId: parts[1] } };
@@ -432,6 +445,45 @@ function parseHash() {
     return {
       view: "topics",
       params: { batchId: parts[1], subjectId: parts[3] },
+    };
+  }
+  if (
+    parts[0] === "batch" &&
+    parts[1] &&
+    parts[2] === "subject" &&
+    parts[3] &&
+    parts[4] === "topic" &&
+    parts[5] &&
+    parts[6] === "quiz" &&
+    parts[7]
+  ) {
+    return {
+      view: "dppQuiz",
+      params: {
+        batchId: parts[1],
+        subjectId: parts[3],
+        topicId: parts[5],
+        testId: safeDecodeURIComponent(parts[7]),
+        title: hashQuery.get("title") || "",
+      },
+    };
+  }
+  if (
+    parts[0] === "batch" &&
+    parts[1] &&
+    parts[2] === "subject" &&
+    parts[3] &&
+    parts[4] === "quiz" &&
+    parts[5]
+  ) {
+    return {
+      view: "dppQuiz",
+      params: {
+        batchId: parts[1],
+        subjectId: parts[3],
+        testId: safeDecodeURIComponent(parts[5]),
+        title: hashQuery.get("title") || "",
+      },
     };
   }
   if (
@@ -1162,6 +1214,7 @@ async function renderTopicContentView(batchId, subjectId, rawTopicId) {
     { key: "notes", label: "Notes" },
     { key: "DppNotes", label: "DPP PDF" },
     { key: "DppVideos", label: "DPP Video" },
+    { key: "exercises", label: "DPP Quiz" },
   ];
 
   if (!tabs.some((t) => t.key === state.currentTab)) {
@@ -1530,6 +1583,110 @@ function renderContentsList(container) {
       : "";
 
     container.innerHTML = listHtml + loadMoreHtml;
+    return;
+  }
+
+  // DPP Quiz (exercises)
+  if (tab === "exercises") {
+    const quizzes = [];
+    const seenQuizIds = new Set();
+
+    const pushQuizEntry = (testId, title, details, dateVal) => {
+      const cleanId = String(testId || "").trim();
+      if (!cleanId || seenQuizIds.has(cleanId)) return;
+      seenQuizIds.add(cleanId);
+      quizzes.push({
+        testId: cleanId,
+        title: title || "DPP Quiz",
+        totalQuestions: Number(details?.totalQuestions || 0),
+        maxDuration: Number(details?.maxDuration || 0),
+        totalMarks: Number(details?.totalMarks || 0),
+        dateVal: dateVal || "",
+      });
+    };
+
+    for (const item of items) {
+      const fallbackTitle = item.topic || item.name || item.title || "DPP Quiz";
+      const dateVal = item.startTime || item.date || item.createdAt || "";
+      const exList = Array.isArray(item.exerciseIds) ? item.exerciseIds : [];
+
+      if (exList.length > 0) {
+        for (const ex of exList) {
+          const exTitle = ex.title || ex.name || fallbackTitle;
+          const contentArr = Array.isArray(ex.content) ? ex.content : [];
+          if (contentArr.length > 0) {
+            for (const c of contentArr) {
+              const tid = c.exerciseId || c.exerciseDetails?._id || c._id;
+              pushQuizEntry(tid, c.title || exTitle, c.exerciseDetails || c, dateVal);
+            }
+          } else if (ex.exerciseId || ex._id) {
+            pushQuizEntry(ex.exerciseId || ex._id, exTitle, ex.exerciseDetails || ex, dateVal);
+          }
+        }
+      } else if (item.exerciseId || item.testId || item._id) {
+        pushQuizEntry(
+          item.exerciseId || item.testId || item._id,
+          fallbackTitle,
+          item.exerciseDetails || item,
+          dateVal,
+        );
+      }
+    }
+
+    if (quizzes.length === 0) {
+      container.innerHTML =
+        '<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No DPP Quizzes available in this chapter.</div>';
+      return;
+    }
+
+    const quizCardsHtml = quizzes
+      .map((q) => {
+        const quizHref = `#/batch/${batchId}/subject/${subjectId}/topic/${encodeURIComponent(topicId)}/quiz/${encodeURIComponent(q.testId)}?title=${encodeURIComponent(q.title)}`;
+        const metaParts = [];
+        if (q.totalQuestions > 0) metaParts.push(`${q.totalQuestions} Questions`);
+        if (q.maxDuration > 0) metaParts.push(`${q.maxDuration} min`);
+        if (q.totalMarks > 0) metaParts.push(`${q.totalMarks} Marks`);
+        if (q.dateVal) metaParts.push(formatUploadedDate(q.dateVal));
+
+        return `
+          <div class="quiz-list-card">
+            <div class="quiz-list-top">
+              <div class="quiz-list-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 11l3 3L22 4"></path>
+                  <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+                </svg>
+              </div>
+              <div class="quiz-list-body">
+                <div class="quiz-list-title">${escapeHtml(q.title)}</div>
+                <div class="quiz-list-meta">
+                  ${metaParts.map((m) => `<span class="quiz-list-meta-item">${escapeHtml(m)}</span>`).join("<span>·</span>")}
+                </div>
+              </div>
+            </div>
+            <div class="quiz-list-actions">
+              <a class="btn-quiz-start" href="${quizHref}">
+                Start Quiz
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 12h14"></path>
+                  <path d="m12 5 7 7-7 7"></path>
+                </svg>
+              </a>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const loadMoreHtml = hasMore
+      ? `
+        <div class="load-more-wrapper">
+          <button id="loadMoreBtn" class="btn-load-more" type="button" onclick="loadMoreContents()">Load More</button>
+        </div>
+      `
+      : "";
+
+    container.innerHTML = quizCardsHtml + loadMoreHtml;
     return;
   }
 
@@ -3107,22 +3264,6 @@ window.playVideoDirect = async function (
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
 
-  hideUnplayableOverlay();
-  el.videoModalTitle.textContent = title;
-  el.videoModal.style.display = "flex";
-  el.videoLoadingSpinner.style.display = "grid";
-
-  if (el.mainVideoPlayer) el.mainVideoPlayer.style.display = "none";
-  hidePlayerDownloadBtn();
-  if (el.playerCopyUrlBtn) el.playerCopyUrlBtn.style.display = "none";
-
-  if (el.playerDurationText) {
-    el.playerDurationText.textContent = duration ? `Duration: ${duration}` : "";
-  }
-
-  // Preload hls.js immediately
-  ensureHlsLoaded();
-
   const item = state.contentPagination.items.find(
     (i) =>
       (i._id || i.id) === lectureId ||
@@ -3132,71 +3273,16 @@ window.playVideoDirect = async function (
     fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "",
   );
 
-  const steps = [];
-  let initialCopyUrl = metadataFallbackUrl || "";
+  const params = new URLSearchParams();
+  if (batchId) params.set("batchId", batchId);
+  if (subjectId) params.set("subjectId", subjectId);
+  if (lectureId) params.set("lectureId", lectureId);
+  if (title) params.set("title", title);
+  if (duration) params.set("duration", duration);
+  if (metadataFallbackUrl) params.set("fallbackUrl", metadataFallbackUrl);
+  if (window.location.hash) params.set("returnHash", window.location.hash);
 
-  // Kick off /url1/stream-url lookup immediately (uses cache / in-flight hover prefetch if already started)
-  let streamPrefetchPromise = null;
-  if (batchId && lectureId) {
-    streamPrefetchPromise = resolveAndFetchStreamUrl(batchId, subjectId, lectureId, 20000, false);
-    streamPrefetchPromise.catch(() => {});
-  }
-
-  if (batchId && lectureId) {
-    if (metadataFallbackUrl && isBunnyOrTestwaveUrl(metadataFallbackUrl)) {
-      // Instant playback if item metadata already contains a raw Bunny CDN URL
-      steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
-    }
-
-    // Direct apipw /url1/stream-url -> cdn.lrnt1-5.workers.dev or direct CDN resolution
-    steps.push({
-      engine: "stream-url-api",
-      batchId,
-      subjectId,
-      lectureId,
-      url: "",
-      copyUrl: initialCopyUrl,
-    });
-
-    if (
-      metadataFallbackUrl &&
-      !isBunnyOrTestwaveUrl(metadataFallbackUrl)
-    ) {
-      steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
-    }
-  } else if (metadataFallbackUrl) {
-    steps.push(...buildPlaybackSteps([{ url: metadataFallbackUrl }]));
-  }
-
-  if (steps.length === 0) {
-    el.videoLoadingSpinner.style.display = "none";
-    if (el.playerDurationText) {
-      el.playerDurationText.innerHTML = `<span style="color:#ef4444;">Stream URL not available for this lecture.</span>`;
-    }
-    return;
-  }
-
-  state.activePlayback = {
-    batchId,
-    subjectId,
-    lectureId,
-    title,
-    duration,
-    copyUrl: initialCopyUrl,
-    streamUrl: initialCopyUrl,
-    streamPrefetchPromise,
-    lastApiError: "",
-    steps,
-    stepIndex: 0,
-    currentStepEngine: "",
-  };
-
-  if (el.playerCopyUrlBtn) {
-    el.playerCopyUrlBtn.style.display = "inline-flex";
-    if (el.playerCopyUrlLabel) el.playerCopyUrlLabel.textContent = "Copy URL";
-  }
-
-  runPlaybackStep(0);
+  window.location.href = `./watch.html?${params.toString()}`;
 };
 
 // Quality change event (supports HLS multi-level, CloudFront renditions, Shaka, Dash.js)
@@ -3294,23 +3380,27 @@ document.querySelectorAll(".speed-btn").forEach((btn) => {
   });
 });
 
-el.closeVideoBtn.addEventListener("click", () => {
-  state.mpdPlayToken += 1;
-  el.videoModal.style.display = "none";
-  hideUnplayableOverlay();
-  hidePlayerDownloadBtn();
-  destroyActivePlayers();
-  if (el.mainVideoPlayer) {
-    el.mainVideoPlayer.style.display = "none";
-  }
-  state.activePlayback = null;
-});
+if (el.closeVideoBtn) {
+  el.closeVideoBtn.addEventListener("click", () => {
+    state.mpdPlayToken += 1;
+    el.videoModal.style.display = "none";
+    hideUnplayableOverlay();
+    hidePlayerDownloadBtn();
+    destroyActivePlayers();
+    if (el.mainVideoPlayer) {
+      el.mainVideoPlayer.style.display = "none";
+    }
+    state.activePlayback = null;
+  });
+}
 
-el.videoModal.addEventListener("click", (e) => {
-  if (e.target === el.videoModal) {
-    el.closeVideoBtn.click();
-  }
-});
+if (el.videoModal) {
+  el.videoModal.addEventListener("click", (e) => {
+    if (e.target === el.videoModal) {
+      el.closeVideoBtn.click();
+    }
+  });
+}
 
 // PDF Dialog Logic
 window.openPdfDialog = function (encodedTitle, encodedUrl) {
@@ -3329,10 +3419,12 @@ window.openPdfDialog = function (encodedTitle, encodedUrl) {
   el.pdfModal.style.display = "flex";
 };
 
-el.closePdfBtn.addEventListener("click", () => {
-  el.pdfModal.style.display = "none";
-  state.activePdf = null;
-});
+if (el.closePdfBtn) {
+  el.closePdfBtn.addEventListener("click", () => {
+    el.pdfModal.style.display = "none";
+    state.activePdf = null;
+  });
+}
 
 function toDirectStaticPwUrl(url) {
   if (!url) return "";
@@ -3342,67 +3434,77 @@ function toDirectStaticPwUrl(url) {
   );
 }
 
-el.seePdfBtn.addEventListener("click", () => {
-  if (!state.activePdf?.url) return;
-  const openUrl = toDirectStaticPwUrl(state.activePdf.url);
-  window.open(openUrl, "_blank", "noopener,noreferrer");
-  el.pdfModal.style.display = "none";
-});
-
-el.downloadPdfBtn.addEventListener("click", async () => {
-  if (!state.activePdf?.url) return;
-  const { url, filename } = state.activePdf;
-
-  el.downloadBtnLabel.textContent = "Saving...";
-  el.downloadPdfBtn.disabled = true;
-
-  try {
-    const res = await fetch(url, { mode: "cors" });
-    if (!res.ok) throw new Error("Fetch failed");
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
-  } catch {
-    const a = document.createElement("a");
-    a.href = url;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  } finally {
-    el.downloadBtnLabel.textContent = "Download";
-    el.downloadPdfBtn.disabled = false;
-  }
-});
-
-el.pdfModal.addEventListener("click", (e) => {
-  if (e.target === el.pdfModal) {
+if (el.seePdfBtn) {
+  el.seePdfBtn.addEventListener("click", () => {
+    if (!state.activePdf?.url) return;
+    const openUrl = toDirectStaticPwUrl(state.activePdf.url);
+    window.open(openUrl, "_blank", "noopener,noreferrer");
     el.pdfModal.style.display = "none";
-    state.activePdf = null;
-  }
-});
+  });
+}
+
+if (el.downloadPdfBtn) {
+  el.downloadPdfBtn.addEventListener("click", async () => {
+    if (!state.activePdf?.url) return;
+    const { url, filename } = state.activePdf;
+
+    el.downloadBtnLabel.textContent = "Saving...";
+    el.downloadPdfBtn.disabled = true;
+
+    try {
+      const res = await fetch(url, { mode: "cors" });
+      if (!res.ok) throw new Error("Fetch failed");
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch {
+      const a = document.createElement("a");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      el.downloadBtnLabel.textContent = "Download";
+      el.downloadPdfBtn.disabled = false;
+    }
+  });
+}
+
+if (el.pdfModal) {
+  el.pdfModal.addEventListener("click", (e) => {
+    if (e.target === el.pdfModal) {
+      el.pdfModal.style.display = "none";
+      state.activePdf = null;
+    }
+  });
+}
 
 // Search events (debounced for fast typing across thousands of batches)
 let searchDebounceTimer = null;
-el.searchInput.addEventListener("input", () => {
-  const hasQuery = Boolean((el.searchInput.value || "").trim());
-  el.searchClearBtn.style.display = hasQuery ? "block" : "none";
-  clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => applyBatchFilter(true), 75);
-});
-el.searchClearBtn.addEventListener("click", () => {
-  clearTimeout(searchDebounceTimer);
-  el.searchInput.value = "";
-  applyBatchFilter(true);
-});
+if (el.searchInput) {
+  el.searchInput.addEventListener("input", () => {
+    const hasQuery = Boolean((el.searchInput.value || "").trim());
+    if (el.searchClearBtn) el.searchClearBtn.style.display = hasQuery ? "block" : "none";
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => applyBatchFilter(true), 75);
+  });
+}
+if (el.searchClearBtn) {
+  el.searchClearBtn.addEventListener("click", () => {
+    clearTimeout(searchDebounceTimer);
+    if (el.searchInput) el.searchInput.value = "";
+    applyBatchFilter(true);
+  });
+}
 
 // Theme Toggle
 function initTheme() {
@@ -3423,11 +3525,1218 @@ function toggleAppTheme() {
   }
 }
 
-el.themeToggleBtn.addEventListener("click", toggleAppTheme);
+if (el.themeToggleBtn) {
+  el.themeToggleBtn.addEventListener("click", toggleAppTheme);
+}
+
+/* ==================== DPP QUIZ PLAYER VIEW ==================== */
+
+const dppQuizState = {
+  active: false,
+  testId: "",
+  title: "",
+  backHash: "#/",
+  questions: [],
+  currentIndex: 0,
+  answers: {}, // { [qId]: string[] | string }
+  submittedQuestions: {}, // { [qId]: true }
+  bookmarks: {}, // { [qId]: true }
+  quizSubmitted: false,
+  mode: "quiz", // "quiz" | "summary" | "review"
+  elapsedSec: 0,
+  timerInterval: null,
+  moreMenuOpen: false,
+  paletteOpen: false,
+  submitConfirmOpen: false,
+  toastTimer: null,
+  keyHandler: null,
+  docClickHandler: null,
+};
+
+function cleanupDppQuiz() {
+  if (dppQuizState.timerInterval) {
+    clearInterval(dppQuizState.timerInterval);
+    dppQuizState.timerInterval = null;
+  }
+  if (dppQuizState.toastTimer) {
+    clearTimeout(dppQuizState.toastTimer);
+    dppQuizState.toastTimer = null;
+  }
+  if (dppQuizState.keyHandler) {
+    document.removeEventListener("keydown", dppQuizState.keyHandler);
+    dppQuizState.keyHandler = null;
+  }
+  if (dppQuizState.docClickHandler) {
+    document.removeEventListener("click", dppQuizState.docClickHandler);
+    dppQuizState.docClickHandler = null;
+  }
+  dppQuizState.active = false;
+  document.body.classList.remove("quiz-mode");
+}
+
+function formatDppClock(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function resolvePwImageObj(imgObj) {
+  if (!imgObj) return "";
+  if (typeof imgObj === "string") {
+    const trimmed = imgObj.trim();
+    if (!trimmed) return "";
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `https://static.pw.live/${trimmed.replace(/^\/+/, "")}`;
+  }
+  const key = imgObj.key || imgObj.path || "";
+  const url = imgObj.url || imgObj.src || "";
+  if (url && /^https?:\/\//i.test(url)) return url;
+  if (!key) return "";
+  const base = (imgObj.baseUrl || "https://static.pw.live/").replace(/\/?$/, "/");
+  return `${base}${String(key).replace(/^\/+/, "")}`;
+}
+
+function cleanQuizHtmlText(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const stripped = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .trim();
+  return stripped;
+}
+
+function normalizeDppDifficulty(raw) {
+  if (raw === null || raw === undefined || raw === "") return "";
+  const val = String(raw).trim().toLowerCase();
+  if (val === "1" || val === "easy") return "easy";
+  if (val === "2" || val === "medium" || val === "moderate") return "medium";
+  if (val === "3" || val === "hard" || val === "difficult") return "hard";
+  return "";
+}
+
+function normalizeDppQuizQuestions(payload) {
+  const root = payload?.data || payload || {};
+  const rawQuestions = [];
+
+  if (Array.isArray(root.sections)) {
+    for (const sec of root.sections) {
+      if (Array.isArray(sec?.questions)) {
+        for (const q of sec.questions) {
+          rawQuestions.push({ ...q, _sectionName: sec.name || "" });
+        }
+      }
+    }
+  } else if (Array.isArray(root.questions)) {
+    rawQuestions.push(...root.questions);
+  } else if (Array.isArray(root)) {
+    rawQuestions.push(...root);
+  }
+
+  return rawQuestions.map((q, idx) => {
+    const qId = String(q._id || q.id || `q_${idx + 1}`);
+    const rawType = String(q.type || "Single").trim();
+    const lowerType = rawType.toLowerCase();
+    const kind = lowerType.includes("multi")
+      ? "multiple"
+      : lowerType.includes("num") || lowerType.includes("int")
+        ? "numeric"
+        : "single";
+
+    const imageUrl =
+      resolvePwImageObj(q.imageIds?.en) ||
+      resolvePwImageObj(q.imageId) ||
+      resolvePwImageObj(q.images?.en) ||
+      resolvePwImageObj(q.image) ||
+      resolvePwImageObj(q.imageIds?.hi) ||
+      "";
+
+    const text = cleanQuizHtmlText(q.texts?.en || q.text || q.texts?.hi || "");
+    const rawOptions = Array.isArray(q.options) ? q.options : [];
+    const options = rawOptions.map((opt, oIdx) => {
+      const optId = String(opt._id || opt.id || `opt_${oIdx + 1}`);
+      const optText =
+        cleanQuizHtmlText(opt.texts?.en || opt.text || opt.texts?.hi || "") ||
+        String.fromCharCode(65 + oIdx);
+      const optImg =
+        resolvePwImageObj(opt.imageIds?.en) ||
+        resolvePwImageObj(opt.imageId) ||
+        resolvePwImageObj(opt.image) ||
+        "";
+      return {
+        id: optId,
+        index: oIdx + 1,
+        label: optText,
+        imageUrl: optImg,
+        markedPercentile:
+          typeof opt.markedPercentile === "number" ? Math.round(opt.markedPercentile) : null,
+      };
+    });
+
+    let correctIds = [];
+    if (Array.isArray(q.solutions) && q.solutions.length > 0) {
+      correctIds = q.solutions.map((s) => String(s).trim()).filter(Boolean);
+    } else if (q.solution !== undefined && q.solution !== null && q.solution !== "") {
+      correctIds = [String(q.solution).trim()];
+    } else {
+      correctIds = rawOptions
+        .filter((o) => o && (o.isCorrect === true || o.is_correct === true))
+        .map((o) => String(o._id || o.id));
+    }
+
+    const solDescs = Array.isArray(q.solutionDescription)
+      ? q.solutionDescription
+      : q.solutionDescription
+        ? [q.solutionDescription]
+        : [];
+
+    const solutionImages = [];
+    const solutionTexts = [];
+    let solutionVideoUrl = "";
+    let solutionVideoDuration = "";
+
+    for (const sd of solDescs) {
+      if (!sd) continue;
+      const sImg =
+        resolvePwImageObj(sd.imageIds?.en) ||
+        resolvePwImageObj(sd.images?.en) ||
+        resolvePwImageObj(sd.imageId) ||
+        resolvePwImageObj(sd.image) ||
+        resolvePwImageObj(sd.imageIds?.hi) ||
+        "";
+      if (sImg && !solutionImages.includes(sImg)) solutionImages.push(sImg);
+
+      const sTxt = cleanQuizHtmlText(sd.texts?.en || sd.text || sd.description || "");
+      if (sTxt) solutionTexts.push(sTxt);
+
+      if (!solutionVideoUrl) {
+        const vUrl =
+          sd.videoUrl ||
+          sd.videoDetails?.videoUrl ||
+          sd.videoDetails?.embedCode ||
+          sd.video_url ||
+          "";
+        if (vUrl && /^https?:\/\//i.test(String(vUrl).trim())) {
+          solutionVideoUrl = String(vUrl).trim();
+          solutionVideoDuration = sd.videoDetails?.duration || "";
+        }
+      }
+    }
+
+    return {
+      id: qId,
+      order: Number(q.displayOrder || q.questionNumber || idx + 1),
+      kind,
+      rawType,
+      difficulty: normalizeDppDifficulty(q.difficultyLevel ?? q.difficulty ?? q.level),
+      positiveMarks: Number.isFinite(Number(q.positiveMarks)) ? Number(q.positiveMarks) : 4,
+      negativeMarks: Number.isFinite(Number(q.negativeMarks)) ? Number(q.negativeMarks) : 0,
+      imageUrl,
+      text,
+      options,
+      correctIds,
+      solutionImages,
+      solutionText: solutionTexts.join("\n\n"),
+      solutionVideoUrl,
+      solutionVideoDuration,
+    };
+  });
+}
+
+async function fetchDppQuizData(testId) {
+  const targetUrl = `${DPP_QUIZ_API_BASE}?action=init&test_id=${encodeURIComponent(testId)}`;
+  const attempts = [];
+  for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
+    attempts.push({
+      label: STREAM_PROXY_HOSTS[i],
+      url: buildStreamProxyUrl(targetUrl, i),
+    });
+  }
+  attempts.push({ label: "direct", url: targetUrl });
+
+  let lastRawError = "";
+  for (const attempt of attempts) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 16000);
+    try {
+      const res = await fetch(attempt.url, {
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      const rawText = await res.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+
+      if (parsed && typeof parsed === "object") {
+        if (parsed.success === false) {
+          // Authentic API response from samfygros — return exact raw response immediately
+          throw Object.assign(new Error(parsed.message || "Quiz API returned an error"), {
+            rawResponse: JSON.stringify(parsed, null, 2),
+            isApiResponse: true,
+          });
+        }
+        const questions = normalizeDppQuizQuestions(parsed);
+        if (questions.length > 0) {
+          return {
+            payload: parsed,
+            questions,
+            title:
+              parsed?.data?.name ||
+              parsed?.data?.title ||
+              parsed?.data?.testName ||
+              parsed?.title ||
+              "",
+          };
+        }
+        throw Object.assign(new Error("No questions found in API response"), {
+          rawResponse: JSON.stringify(parsed, null, 2),
+          isApiResponse: true,
+        });
+      }
+
+      lastRawError = `HTTP ${res.status} (${attempt.label}): ${rawText.slice(0, 500)}`;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err && err.isApiResponse) {
+        throw err;
+      }
+      lastRawError = `${attempt.label}: ${err?.message || String(err)}`;
+    }
+  }
+
+  throw Object.assign(new Error("Failed to fetch DPP Quiz data"), {
+    rawResponse: lastRawError || "Unknown network error while contacting DPP Quiz API.",
+  });
+}
+
+function isDppQuestionAnswered(q) {
+  const ans = dppQuizState.answers[q.id];
+  if (q.kind === "numeric") {
+    return typeof ans === "string" && ans.trim() !== "";
+  }
+  return Array.isArray(ans) && ans.length > 0;
+}
+
+function evaluateDppQuestion(q) {
+  const answered = isDppQuestionAnswered(q);
+  if (!answered) {
+    return { status: "skipped", marks: 0 };
+  }
+  const ans = dppQuizState.answers[q.id];
+  if (q.kind === "numeric") {
+    const userVal = String(ans).trim();
+    const userNum = Number(userVal);
+    const matched = q.correctIds.some((c) => {
+      const cTrim = String(c).trim();
+      if (cTrim.toLowerCase() === userVal.toLowerCase()) return true;
+      const cNum = Number(cTrim);
+      return Number.isFinite(userNum) && Number.isFinite(cNum) && Math.abs(userNum - cNum) < 1e-6;
+    });
+    return {
+      status: matched ? "correct" : "wrong",
+      marks: matched ? q.positiveMarks : -Math.abs(q.negativeMarks),
+    };
+  }
+
+  const picked = Array.isArray(ans) ? [...ans].sort() : [];
+  const expected = [...q.correctIds].sort();
+  const isCorrect =
+    expected.length > 0 &&
+    picked.length === expected.length &&
+    picked.every((id, i) => id === expected[i]);
+
+  return {
+    status: isCorrect ? "correct" : "wrong",
+    marks: isCorrect ? q.positiveMarks : -Math.abs(q.negativeMarks),
+  };
+}
+
+function computeDppSummary() {
+  let correct = 0;
+  let wrong = 0;
+  let skipped = 0;
+  let bookmarked = 0;
+  let score = 0;
+  let maxScore = 0;
+
+  for (const q of dppQuizState.questions) {
+    maxScore += q.positiveMarks;
+    if (dppQuizState.bookmarks[q.id]) bookmarked += 1;
+    const res = evaluateDppQuestion(q);
+    if (res.status === "correct") correct += 1;
+    else if (res.status === "wrong") wrong += 1;
+    else skipped += 1;
+    score += res.marks;
+  }
+
+  const attempted = correct + wrong;
+  const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
+  return { correct, wrong, skipped, attempted, bookmarked, score, maxScore, accuracy };
+}
+
+function showDppToast(msg) {
+  const toast = document.getElementById("dppQuizToast");
+  if (!toast) return;
+  toast.textContent = msg;
+  toast.classList.add("is-visible");
+  if (dppQuizState.toastTimer) clearTimeout(dppQuizState.toastTimer);
+  dppQuizState.toastTimer = setTimeout(() => {
+    toast.classList.remove("is-visible");
+  }, 2000);
+}
+
+function getDppPillStatusClass(q, idx) {
+  const classes = ["dpp-q-pill"];
+  const isRevealed = Boolean(dppQuizState.submittedQuestions[q.id] || dppQuizState.quizSubmitted);
+
+  if (isRevealed) {
+    const ev = evaluateDppQuestion(q);
+    if (ev.status === "correct") classes.push("is-correct");
+    else if (ev.status === "wrong") classes.push("is-wrong");
+  } else if (isDppQuestionAnswered(q)) {
+    classes.push("is-answered");
+  }
+
+  if (dppQuizState.bookmarks[q.id]) {
+    classes.push("is-bookmarked");
+  }
+  if (idx === dppQuizState.currentIndex && dppQuizState.mode !== "summary") {
+    classes.push("is-active");
+  }
+  return classes.join(" ");
+}
+
+function getCorrectAnswerLabel(q) {
+  if (q.kind === "numeric") {
+    return q.correctIds.join(" or ") || "N/A";
+  }
+  const labels = q.options
+    .filter((o) => q.correctIds.includes(o.id))
+    .map((o) => o.label || String(o.index));
+  return labels.length > 0 ? labels.join(", ") : "N/A";
+}
+
+function buildSolutionVideoHref(videoUrl, qOrder) {
+  const title = `${dppQuizState.title || "DPP"} - Q${qOrder} Solution`;
+  const params = new URLSearchParams();
+  params.set("fallbackUrl", videoUrl);
+  params.set("title", title);
+  params.set("returnHash", window.location.hash || `#/quiz/${encodeURIComponent(dppQuizState.testId)}`);
+  return `./watch.html?${params.toString()}`;
+}
+
+function renderDppQuizShell() {
+  if (!dppQuizState.active) return;
+
+  const total = dppQuizState.questions.length;
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  const isSummary = dppQuizState.mode === "summary";
+  const isRevealed = q ? Boolean(dppQuizState.submittedQuestions[q.id] || dppQuizState.quizSubmitted) : false;
+
+  const topRightBtnHtml = dppQuizState.quizSubmitted
+    ? isSummary
+      ? `<button type="button" class="dpp-quiz-submit-top-btn" onclick="dppEnterReview(0)">Review Qs</button>`
+      : `<button type="button" class="dpp-quiz-submit-top-btn" onclick="dppShowSummary()">View Result</button>`
+    : `<button type="button" class="dpp-quiz-submit-top-btn" onclick="dppOpenSubmitConfirm()">Submit DPP</button>`;
+
+  const stripHtml = isSummary
+    ? ""
+    : `
+      <div class="dpp-quiz-strip-wrap">
+        <div class="dpp-quiz-strip-inner">
+          <div id="dppQuizNumStrip" class="dpp-quiz-num-strip" role="tablist" aria-label="Questions">
+            ${dppQuizState.questions
+              .map(
+                (item, idx) => `
+                  <button
+                    type="button"
+                    class="${getDppPillStatusClass(item, idx)}"
+                    data-qidx="${idx}"
+                    onclick="dppGoToQuestion(${idx})"
+                    aria-label="Question ${idx + 1}"
+                  >
+                    ${idx + 1}
+                  </button>
+                `,
+              )
+              .join("")}
+          </div>
+          <button
+            type="button"
+            class="dpp-palette-trigger"
+            title="Question Overview"
+            aria-label="Question Overview"
+            onclick="dppTogglePalette(true)"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+            </svg>
+          </button>
+        </div>
+      </div>
+    `;
+
+  let mainBodyHtml = "";
+
+  if (isSummary) {
+    const sum = computeDppSummary();
+    mainBodyHtml = `
+      <main class="dpp-quiz-main" style="padding-bottom:2.5rem;">
+        <div class="dpp-result-hero">
+          <div class="dpp-quiz-title-caption">${escapeHtml(dppQuizState.title || "DPP Quiz Summary")}</div>
+          <div class="dpp-result-score-row">
+            <div class="dpp-result-score-big">${sum.score} <span>/ ${sum.maxScore} Marks</span></div>
+            <div class="dpp-q-marks">Accuracy: <strong style="color:#fff;">${sum.accuracy}%</strong> · Time: <strong style="color:#fff;">${formatDppClock(dppQuizState.elapsedSec)}</strong></div>
+          </div>
+          <div class="dpp-summary-stats">
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val" style="color:#4ade80;">${sum.correct}</span>
+              <span class="dpp-stat-label">Correct</span>
+            </div>
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val" style="color:#f87171;">${sum.wrong}</span>
+              <span class="dpp-stat-label">Incorrect</span>
+            </div>
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val" style="color:#cbd5e1;">${sum.skipped}</span>
+              <span class="dpp-stat-label">Skipped</span>
+            </div>
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val" style="color:#fbbf24;">${sum.bookmarked}</span>
+              <span class="dpp-stat-label">Bookmarked</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;margin-top:0.25rem;">
+            <button type="button" class="dpp-primary-submit-btn" style="flex:1;min-width:160px;" onclick="dppEnterReview(0)">
+              Review Solutions
+            </button>
+            <button type="button" class="dpp-primary-submit-btn is-secondary" style="flex:1;min-width:140px;" onclick="dppRetakeQuiz()">
+              Retake DPP
+            </button>
+          </div>
+        </div>
+
+        <div class="dpp-solution-card">
+          <div class="dpp-solution-header">
+            <span class="dpp-solution-title">Question Breakdown (${total})</span>
+            <span class="dpp-q-marks">Tap any number to view solution</span>
+          </div>
+          <div class="dpp-palette-grid">
+            ${dppQuizState.questions
+              .map((item, idx) => {
+                const ev = evaluateDppQuestion(item);
+                const cls =
+                  ev.status === "correct"
+                    ? "is-correct"
+                    : ev.status === "wrong"
+                      ? "is-wrong"
+                      : "";
+                const bm = dppQuizState.bookmarks[item.id] ? "is-bookmarked" : "";
+                return `<button type="button" class="dpp-q-pill ${cls} ${bm}" style="width:100%;" onclick="dppEnterReview(${idx})">${idx + 1}</button>`;
+              })
+              .join("")}
+          </div>
+        </div>
+      </main>
+    `;
+  } else if (q) {
+    const isBookmarked = Boolean(dppQuizState.bookmarks[q.id]);
+    const diffLabel = q.difficulty ? q.difficulty.toUpperCase() : "";
+    const marksText = `+${q.positiveMarks} / -${Math.abs(q.negativeMarks)}`;
+    const userAns = dppQuizState.answers[q.id];
+    const pickedArr = Array.isArray(userAns) ? userAns : [];
+
+    let optionsHtml = "";
+    if (q.kind === "numeric") {
+      const val = typeof userAns === "string" ? userAns : "";
+      optionsHtml = `
+        <div class="dpp-numeric-box">
+          <label class="dpp-numeric-label" for="dppNumericInput">Enter Numeric Answer</label>
+          <input
+            id="dppNumericInput"
+            type="text"
+            inputmode="decimal"
+            class="dpp-numeric-input"
+            placeholder="Type your answer..."
+            value="${escapeHtml(val)}"
+            ${isRevealed ? "disabled" : ""}
+            oninput="dppSetNumericAnswer(this.value)"
+          />
+        </div>
+      `;
+    } else {
+      optionsHtml = `
+        <div class="dpp-options-list">
+          ${q.options
+            .map((opt) => {
+              const selected = pickedArr.includes(opt.id);
+              const isCorrectOpt = q.correctIds.includes(opt.id);
+              let rowState = "";
+              let indicatorInner = "";
+
+              if (isRevealed) {
+                if (isCorrectOpt) {
+                  rowState = "is-correct";
+                  indicatorInner =
+                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+                } else if (selected && !isCorrectOpt) {
+                  rowState = "is-wrong";
+                  indicatorInner =
+                    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+                }
+              } else if (selected) {
+                rowState = "is-selected";
+              }
+
+              const optContentHtml = opt.imageUrl
+                ? `<img class="dpp-option-img" src="${escapeHtml(opt.imageUrl)}" alt="${escapeHtml(opt.label)}" referrerpolicy="no-referrer" />`
+                : `<span>${escapeHtml(opt.label)}</span>`;
+
+              const pctHtml =
+                isRevealed && opt.markedPercentile !== null
+                  ? `<span class="dpp-option-pct">${opt.markedPercentile}%</span>`
+                  : "";
+
+              return `
+                <button
+                  type="button"
+                  class="dpp-option-row ${rowState}"
+                  ${isRevealed ? "disabled" : ""}
+                  onclick="dppSelectOption('${encodeAttrArg(opt.id)}')"
+                >
+                  <div class="dpp-option-left">
+                    <span class="dpp-option-num">${opt.index}</span>
+                    <span class="dpp-option-sep" aria-hidden="true"></span>
+                    <div class="dpp-option-content">${optContentHtml}</div>
+                  </div>
+                  <div class="dpp-option-right">
+                    ${pctHtml}
+                    <span class="dpp-radio-circle ${q.kind === "multiple" ? "is-checkbox" : ""}">
+                      ${indicatorInner}
+                    </span>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    }
+
+    let solutionHtml = "";
+    if (isRevealed) {
+      const ev = evaluateDppQuestion(q);
+      const verdictLabel =
+        ev.status === "correct"
+          ? `Correct (+${q.positiveMarks})`
+          : ev.status === "wrong"
+            ? `Incorrect (${ev.marks})`
+            : "Not Attempted (0)";
+      const correctAnsLabel = getCorrectAnswerLabel(q);
+      const hasSolBody =
+        q.solutionImages.length > 0 || Boolean(q.solutionText) || Boolean(q.solutionVideoUrl);
+
+      solutionHtml = `
+        <div id="dppSolutionSection" class="dpp-solution-section">
+          <div class="dpp-verdict-banner ${ev.status}">
+            <span>${escapeHtml(verdictLabel)}</span>
+            <span>Answer: <strong>${escapeHtml(correctAnsLabel)}</strong></span>
+          </div>
+          ${
+            hasSolBody
+              ? `
+                <div class="dpp-solution-card">
+                  <div class="dpp-solution-header">
+                    <span class="dpp-solution-title">Solution</span>
+                    ${
+                      q.solutionVideoUrl
+                        ? `
+                          <a
+                            class="dpp-video-sol-btn"
+                            href="${escapeHtml(buildSolutionVideoHref(q.solutionVideoUrl, q.order))}"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                            Watch Video Solution${q.solutionVideoDuration ? ` (${escapeHtml(q.solutionVideoDuration)})` : ""}
+                          </a>
+                        `
+                        : ""
+                    }
+                  </div>
+                  ${q.solutionImages
+                    .map(
+                      (src) => `
+                        <div class="dpp-solution-img-wrap">
+                          <img src="${escapeHtml(src)}" alt="Solution for Question ${q.order}" referrerpolicy="no-referrer" loading="lazy" />
+                        </div>
+                      `,
+                    )
+                    .join("")}
+                  ${q.solutionText ? `<div class="dpp-solution-text">${escapeHtml(q.solutionText)}</div>` : ""}
+                </div>
+              `
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    const moreMenuHtml = dppQuizState.moreMenuOpen
+      ? `
+        <div class="dpp-more-menu" onclick="event.stopPropagation()">
+          ${
+            !isRevealed
+              ? `
+                <button type="button" class="dpp-more-menu-item" onclick="dppClearCurrentResponse()">
+                  Clear Response
+                </button>
+              `
+              : ""
+          }
+          <button type="button" class="dpp-more-menu-item" onclick="dppToggleBookmark(); dppCloseMoreMenu();">
+            ${isBookmarked ? "Remove Bookmark" : "Bookmark Question"}
+          </button>
+          ${
+            isRevealed && q.solutionVideoUrl
+              ? `
+                <a class="dpp-more-menu-item" style="text-decoration:none;" href="${escapeHtml(buildSolutionVideoHref(q.solutionVideoUrl, q.order))}">
+                  Watch Video Solution
+                </a>
+              `
+              : ""
+          }
+          <button type="button" class="dpp-more-menu-item" onclick="dppRetakeQuiz()">
+            Restart Quiz
+          </button>
+        </div>
+      `
+      : "";
+
+    mainBodyHtml = `
+      <main class="dpp-quiz-main">
+        ${dppQuizState.title ? `<div class="dpp-quiz-title-caption" title="${escapeHtml(dppQuizState.title)}">${escapeHtml(dppQuizState.title)}</div>` : ""}
+
+        <div class="dpp-q-meta-row">
+          <div class="dpp-q-meta-left">
+            <span class="dpp-q-index-box">${dppQuizState.currentIndex + 1}</span>
+            ${diffLabel ? `<span class="dpp-q-tag ${q.difficulty}">${diffLabel}</span>` : ""}
+            <span class="dpp-q-marks">${escapeHtml(marksText)}${q.kind === "multiple" ? " · Multi-Select" : ""}</span>
+          </div>
+          <div class="dpp-q-meta-right">
+            <button
+              type="button"
+              class="dpp-meta-icon-btn ${isBookmarked ? "is-bookmarked" : ""}"
+              title="${isBookmarked ? "Remove Bookmark" : "Bookmark Question"}"
+              aria-label="Bookmark Question"
+              onclick="dppToggleBookmark()"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="${isBookmarked ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="dpp-meta-icon-btn"
+              title="More Options"
+              aria-label="More Options"
+              onclick="event.stopPropagation(); dppToggleMoreMenu();"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="12" cy="5" r="1.75"></circle>
+                <circle cx="12" cy="12" r="1.75"></circle>
+                <circle cx="12" cy="19" r="1.75"></circle>
+              </svg>
+            </button>
+            ${moreMenuHtml}
+          </div>
+        </div>
+
+        <div class="dpp-question-card">
+          ${q.text ? `<div class="dpp-question-text">${escapeHtml(q.text).replace(/\n/g, "<br>")}</div>` : ""}
+          ${
+            q.imageUrl
+              ? `<img class="dpp-question-img" src="${escapeHtml(q.imageUrl)}" alt="Question ${dppQuizState.currentIndex + 1}" referrerpolicy="no-referrer" />`
+              : !q.text
+                ? '<div class="dpp-question-text" style="color:#64748b;">Question content unavailable.</div>'
+                : ""
+          }
+        </div>
+
+        ${optionsHtml}
+        ${solutionHtml}
+      </main>
+    `;
+  }
+
+  let bottomBarHtml = "";
+  if (!isSummary && q) {
+    const isFirst = dppQuizState.currentIndex === 0;
+    const isLast = dppQuizState.currentIndex >= total - 1;
+    let centerBtnHtml = "";
+    if (!isRevealed) {
+      centerBtnHtml = `<button type="button" class="dpp-primary-submit-btn" onclick="dppSubmitCurrentQuestion()">Submit Qs.</button>`;
+    } else if (!isLast) {
+      centerBtnHtml = `<button type="button" class="dpp-primary-submit-btn" onclick="dppGoToQuestion(${dppQuizState.currentIndex + 1})">Next Question</button>`;
+    } else {
+      centerBtnHtml = `<button type="button" class="dpp-primary-submit-btn" onclick="${dppQuizState.quizSubmitted ? "dppShowSummary()" : "dppOpenSubmitConfirm()"}">${dppQuizState.quizSubmitted ? "View Result" : "Finish & View Result"}</button>`;
+    }
+
+    bottomBarHtml = `
+      <div class="dpp-bottom-bar">
+        <div class="dpp-bottom-bar-inner">
+          <button
+            type="button"
+            class="dpp-nav-sq-btn"
+            aria-label="Previous Question"
+            ${isFirst ? "disabled" : ""}
+            onclick="dppGoToQuestion(${dppQuizState.currentIndex - 1})"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 12H5"></path>
+              <path d="m12 19-7-7 7-7"></path>
+            </svg>
+          </button>
+          ${centerBtnHtml}
+          <button
+            type="button"
+            class="dpp-nav-sq-btn"
+            aria-label="Next Question"
+            ${isLast ? "disabled" : ""}
+            onclick="dppGoToQuestion(${dppQuizState.currentIndex + 1})"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h14"></path>
+              <path d="m12 5 7 7-7 7"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  let modalHtml = "";
+  if (dppQuizState.paletteOpen) {
+    const sum = computeDppSummary();
+    modalHtml = `
+      <div class="dpp-modal-backdrop" onclick="dppTogglePalette(false)">
+        <div class="dpp-modal-card" onclick="event.stopPropagation()">
+          <div class="dpp-modal-head">
+            <h3 class="dpp-modal-title">Question Overview (${total})</h3>
+            <button type="button" class="dpp-meta-icon-btn" onclick="dppTogglePalette(false)" aria-label="Close">✕</button>
+          </div>
+          <div class="dpp-palette-legend">
+            <span class="dpp-legend-item"><span class="dpp-legend-dot" style="background:#3b82f6;"></span>Current</span>
+            <span class="dpp-legend-item"><span class="dpp-legend-dot" style="background:#22c55e;"></span>Correct</span>
+            <span class="dpp-legend-item"><span class="dpp-legend-dot" style="background:#ef4444;"></span>Wrong</span>
+            <span class="dpp-legend-item"><span class="dpp-legend-dot" style="background:#6366f1;"></span>Answered (${sum.attempted})</span>
+            <span class="dpp-legend-item"><span class="dpp-legend-dot" style="background:#f59e0b;"></span>Bookmarked (${sum.bookmarked})</span>
+          </div>
+          <div class="dpp-palette-grid">
+            ${dppQuizState.questions
+              .map(
+                (item, idx) => `
+                  <button
+                    type="button"
+                    class="${getDppPillStatusClass(item, idx)}"
+                    style="width:100%;"
+                    onclick="dppTogglePalette(false); dppGoToQuestion(${idx});"
+                  >
+                    ${idx + 1}
+                  </button>
+                `,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (dppQuizState.submitConfirmOpen) {
+    const sum = computeDppSummary();
+    modalHtml = `
+      <div class="dpp-modal-backdrop" onclick="dppCloseSubmitConfirm()">
+        <div class="dpp-modal-card" onclick="event.stopPropagation()">
+          <div class="dpp-modal-head">
+            <h3 class="dpp-modal-title">Submit DPP Quiz?</h3>
+            <button type="button" class="dpp-meta-icon-btn" onclick="dppCloseSubmitConfirm()" aria-label="Close">✕</button>
+          </div>
+          <div class="dpp-summary-stats" style="grid-template-columns:repeat(3, minmax(0, 1fr));">
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val">${sum.attempted}</span>
+              <span class="dpp-stat-label">Attempted</span>
+            </div>
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val">${sum.skipped}</span>
+              <span class="dpp-stat-label">Unattempted</span>
+            </div>
+            <div class="dpp-stat-box">
+              <span class="dpp-stat-val" style="color:#fbbf24;">${sum.bookmarked}</span>
+              <span class="dpp-stat-label">Bookmarked</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:0.65rem;">
+            <button type="button" class="dpp-primary-submit-btn is-secondary" onclick="dppCloseSubmitConfirm()">Cancel</button>
+            <button type="button" class="dpp-primary-submit-btn" onclick="dppConfirmSubmitQuiz()">Submit Now</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  el.contentView.innerHTML = `
+    <div class="dpp-quiz-shell">
+      <header class="dpp-quiz-topbar">
+        <div class="dpp-quiz-topbar-inner">
+          <div class="dpp-quiz-top-left">
+            <button type="button" class="dpp-quiz-back-btn" aria-label="Go Back" onclick="dppExitQuiz()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <div class="dpp-quiz-timer" aria-label="Elapsed Time">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <polyline points="12 7 12 12 15 14"></polyline>
+              </svg>
+              <span id="dppQuizClockLabel">${formatDppClock(dppQuizState.elapsedSec)}</span>
+            </div>
+          </div>
+          ${topRightBtnHtml}
+        </div>
+      </header>
+      ${stripHtml}
+      ${mainBodyHtml}
+      ${bottomBarHtml}
+      ${modalHtml}
+      <div id="dppQuizToast" class="dpp-quiz-toast" role="status" aria-live="polite"></div>
+    </div>
+  `;
+
+  // Keep active question pill scrolled into view
+  const strip = document.getElementById("dppQuizNumStrip");
+  if (strip) {
+    const activePill = strip.querySelector(".dpp-q-pill.is-active");
+    if (activePill && typeof activePill.scrollIntoView === "function") {
+      activePill.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    }
+  }
+}
+
+window.dppExitQuiz = function () {
+  const dest = dppQuizState.backHash || "#/";
+  cleanupDppQuiz();
+  navigate(dest);
+};
+
+window.dppGoToQuestion = function (index) {
+  if (!dppQuizState.active) return;
+  if (index < 0 || index >= dppQuizState.questions.length) return;
+  dppQuizState.currentIndex = index;
+  dppQuizState.moreMenuOpen = false;
+  if (dppQuizState.mode === "summary") {
+    dppQuizState.mode = "review";
+  }
+  renderDppQuizShell();
+  window.scrollTo({ top: 0, behavior: "instant" });
+};
+
+window.dppSelectOption = function (encodedOptId) {
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  if (!q) return;
+  if (dppQuizState.submittedQuestions[q.id] || dppQuizState.quizSubmitted) return;
+  const optId = safeDecodeURIComponent(encodedOptId);
+
+  if (q.kind === "multiple") {
+    const current = Array.isArray(dppQuizState.answers[q.id]) ? [...dppQuizState.answers[q.id]] : [];
+    const pos = current.indexOf(optId);
+    if (pos >= 0) current.splice(pos, 1);
+    else current.push(optId);
+    dppQuizState.answers[q.id] = current;
+  } else {
+    dppQuizState.answers[q.id] = [optId];
+  }
+  renderDppQuizShell();
+};
+
+window.dppSetNumericAnswer = function (val) {
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  if (!q) return;
+  if (dppQuizState.submittedQuestions[q.id] || dppQuizState.quizSubmitted) return;
+  dppQuizState.answers[q.id] = String(val || "");
+};
+
+window.dppSubmitCurrentQuestion = function () {
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  if (!q) return;
+  if (!isDppQuestionAnswered(q)) {
+    showDppToast(q.kind === "numeric" ? "Enter an answer first" : "Select an option first");
+    return;
+  }
+  dppQuizState.submittedQuestions[q.id] = true;
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+  const sol = document.getElementById("dppSolutionSection");
+  if (sol && typeof sol.scrollIntoView === "function") {
+    sol.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+};
+
+window.dppClearCurrentResponse = function () {
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  if (!q) return;
+  delete dppQuizState.answers[q.id];
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+};
+
+window.dppToggleBookmark = function () {
+  const q = dppQuizState.questions[dppQuizState.currentIndex];
+  if (!q) return;
+  if (dppQuizState.bookmarks[q.id]) {
+    delete dppQuizState.bookmarks[q.id];
+  } else {
+    dppQuizState.bookmarks[q.id] = true;
+  }
+  renderDppQuizShell();
+};
+
+window.dppToggleMoreMenu = function () {
+  dppQuizState.moreMenuOpen = !dppQuizState.moreMenuOpen;
+  renderDppQuizShell();
+};
+
+window.dppCloseMoreMenu = function () {
+  if (!dppQuizState.moreMenuOpen) return;
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+};
+
+window.dppTogglePalette = function (open) {
+  dppQuizState.paletteOpen = Boolean(open);
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+};
+
+window.dppOpenSubmitConfirm = function () {
+  dppQuizState.submitConfirmOpen = true;
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+};
+
+window.dppCloseSubmitConfirm = function () {
+  dppQuizState.submitConfirmOpen = false;
+  renderDppQuizShell();
+};
+
+window.dppConfirmSubmitQuiz = function () {
+  dppQuizState.submitConfirmOpen = false;
+  dppQuizState.quizSubmitted = true;
+  dppQuizState.mode = "summary";
+  for (const q of dppQuizState.questions) {
+    dppQuizState.submittedQuestions[q.id] = true;
+  }
+  if (dppQuizState.timerInterval) {
+    clearInterval(dppQuizState.timerInterval);
+    dppQuizState.timerInterval = null;
+  }
+  renderDppQuizShell();
+  window.scrollTo({ top: 0, behavior: "instant" });
+};
+
+window.dppShowSummary = function () {
+  dppQuizState.mode = "summary";
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+  window.scrollTo({ top: 0, behavior: "instant" });
+};
+
+window.dppEnterReview = function (idx = 0) {
+  dppQuizState.mode = "review";
+  dppQuizState.currentIndex = Math.max(0, Math.min(idx, dppQuizState.questions.length - 1));
+  dppQuizState.moreMenuOpen = false;
+  renderDppQuizShell();
+  window.scrollTo({ top: 0, behavior: "instant" });
+};
+
+window.dppRetakeQuiz = function () {
+  dppQuizState.currentIndex = 0;
+  dppQuizState.answers = {};
+  dppQuizState.submittedQuestions = {};
+  dppQuizState.bookmarks = {};
+  dppQuizState.quizSubmitted = false;
+  dppQuizState.mode = "quiz";
+  dppQuizState.elapsedSec = 0;
+  dppQuizState.moreMenuOpen = false;
+  dppQuizState.paletteOpen = false;
+  dppQuizState.submitConfirmOpen = false;
+  if (dppQuizState.timerInterval) clearInterval(dppQuizState.timerInterval);
+  dppQuizState.timerInterval = setInterval(() => {
+    dppQuizState.elapsedSec += 1;
+    const clockEl = document.getElementById("dppQuizClockLabel");
+    if (clockEl) clockEl.textContent = formatDppClock(dppQuizState.elapsedSec);
+  }, 1000);
+  renderDppQuizShell();
+  window.scrollTo({ top: 0, behavior: "instant" });
+};
+
+async function renderDppQuizView(params) {
+  cleanupDppQuiz();
+  const token = state.routeToken;
+  const testId = String(params?.testId || "").trim();
+  const backHash =
+    params?.batchId && params?.subjectId && params?.topicId
+      ? `#/batch/${params.batchId}/subject/${params.subjectId}/topic/${params.topicId}`
+      : params?.batchId && params?.subjectId
+        ? `#/batch/${params.batchId}/subject/${params.subjectId}`
+        : "#/";
+
+  document.body.classList.add("quiz-mode");
+  if (el.filterSection) el.filterSection.style.display = "none";
+
+  dppQuizState.active = true;
+  dppQuizState.testId = testId;
+  dppQuizState.title = params?.title || "";
+  dppQuizState.backHash = backHash;
+  dppQuizState.questions = [];
+  dppQuizState.currentIndex = 0;
+  dppQuizState.answers = {};
+  dppQuizState.submittedQuestions = {};
+  dppQuizState.bookmarks = {};
+  dppQuizState.quizSubmitted = false;
+  dppQuizState.mode = "quiz";
+  dppQuizState.elapsedSec = 0;
+  dppQuizState.moreMenuOpen = false;
+  dppQuizState.paletteOpen = false;
+  dppQuizState.submitConfirmOpen = false;
+
+  el.contentView.innerHTML = `
+    <div class="dpp-quiz-shell">
+      <header class="dpp-quiz-topbar">
+        <div class="dpp-quiz-topbar-inner">
+          <div class="dpp-quiz-top-left">
+            <button type="button" class="dpp-quiz-back-btn" aria-label="Go Back" onclick="dppExitQuiz()">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <div class="dpp-quiz-timer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <polyline points="12 7 12 12 15 14"></polyline>
+              </svg>
+              <span>00:00:00</span>
+            </div>
+          </div>
+        </div>
+      </header>
+      <main class="dpp-quiz-main" style="justify-content:center;align-items:center;min-height:60vh;">
+        <div class="watch-spinner"></div>
+        <div style="color:#94a3b8;font-size:0.88rem;">Loading DPP Quiz...</div>
+      </main>
+    </div>
+  `;
+
+  try {
+    if (!testId) {
+      throw Object.assign(new Error("Missing test_id"), {
+        rawResponse: "No test_id was provided in the route.",
+      });
+    }
+
+    const result = await fetchDppQuizData(testId);
+    if (token !== state.routeToken || !dppQuizState.active) return;
+
+    dppQuizState.questions = result.questions;
+    if (!dppQuizState.title && result.title) {
+      dppQuizState.title = result.title;
+    }
+
+    dppQuizState.timerInterval = setInterval(() => {
+      dppQuizState.elapsedSec += 1;
+      const clockEl = document.getElementById("dppQuizClockLabel");
+      if (clockEl) clockEl.textContent = formatDppClock(dppQuizState.elapsedSec);
+    }, 1000);
+
+    dppQuizState.docClickHandler = () => {
+      if (dppQuizState.moreMenuOpen) {
+        dppQuizState.moreMenuOpen = false;
+        renderDppQuizShell();
+      }
+    };
+    document.addEventListener("click", dppQuizState.docClickHandler);
+
+    dppQuizState.keyHandler = (e) => {
+      if (!dppQuizState.active || dppQuizState.mode === "summary") return;
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.key === "ArrowLeft" && dppQuizState.currentIndex > 0) {
+        e.preventDefault();
+        window.dppGoToQuestion(dppQuizState.currentIndex - 1);
+      } else if (
+        e.key === "ArrowRight" &&
+        dppQuizState.currentIndex < dppQuizState.questions.length - 1
+      ) {
+        e.preventDefault();
+        window.dppGoToQuestion(dppQuizState.currentIndex + 1);
+      } else if (e.key === "Escape") {
+        if (dppQuizState.paletteOpen) window.dppTogglePalette(false);
+        if (dppQuizState.submitConfirmOpen) window.dppCloseSubmitConfirm();
+        if (dppQuizState.moreMenuOpen) window.dppCloseMoreMenu();
+      }
+    };
+    document.addEventListener("keydown", dppQuizState.keyHandler);
+
+    renderDppQuizShell();
+  } catch (err) {
+    if (token !== state.routeToken || !dppQuizState.active) return;
+    const rawMsg = err?.rawResponse || err?.message || "Unknown error";
+    el.contentView.innerHTML = `
+      <div class="dpp-quiz-shell">
+        <header class="dpp-quiz-topbar">
+          <div class="dpp-quiz-topbar-inner">
+            <div class="dpp-quiz-top-left">
+              <button type="button" class="dpp-quiz-back-btn" aria-label="Go Back" onclick="dppExitQuiz()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+              </button>
+              <span style="font-weight:600;font-size:0.94rem;">DPP Quiz</span>
+            </div>
+          </div>
+        </header>
+        <main class="dpp-quiz-main">
+          <div class="dpp-raw-error-box">
+            <h2 style="font-size:1rem;font-weight:700;color:#fff;margin:0;">Unable to load DPP Quiz</h2>
+            <div class="dpp-q-marks">Test ID: ${escapeHtml(testId || "N/A")}</div>
+            <pre class="dpp-raw-error-pre">${escapeHtml(rawMsg)}</pre>
+            <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+              <button type="button" class="dpp-primary-submit-btn" style="flex:1;min-width:130px;" onclick="handleRoute()">Retry</button>
+              <button type="button" class="dpp-primary-submit-btn is-secondary" style="flex:1;min-width:130px;" onclick="dppExitQuiz()">Go Back</button>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+  }
+}
 
 // Route Dispatcher
 function handleRoute() {
   state.routeToken += 1;
+  cleanupDppQuiz();
   const route = parseHash();
   state.currentRoute = route;
   window.scrollTo(0, 0);
@@ -3447,12 +4756,1709 @@ function handleRoute() {
       route.params.scheduleId,
       route.params.topicId,
     );
+  } else if (route.view === "dppQuiz") {
+    renderDppQuizView(route.params);
   } else {
     navigate("#/");
   }
 }
 
-// Init
-initTheme();
-window.addEventListener("hashchange", handleRoute);
-handleRoute();
+/* ==================== DEDICATED WATCH PAGE (watch.html) ==================== */
+
+function initWatchPage() {
+  const SPEED_OPTIONS = [
+    { value: 0.5, label: "0.5x" },
+    { value: 0.75, label: "0.75x" },
+    { value: 1, label: "Normal" },
+    { value: 1.25, label: "1.25x" },
+    { value: 1.5, label: "1.5x" },
+    { value: 1.75, label: "1.75x" },
+    { value: 2, label: "2x" },
+  ];
+
+  const SLEEP_OPTIONS = [
+    { value: 0, label: "Off" },
+    { value: 10, label: "10 min" },
+    { value: 15, label: "15 min" },
+    { value: 30, label: "30 min" },
+    { value: 45, label: "45 min" },
+    { value: 60, label: "60 min" },
+    { value: -1, label: "End of lecture" },
+  ];
+
+  const dom = {
+    playerStage: document.getElementById("playerStage"),
+    video: document.getElementById("watchVideo"),
+    backBtn: document.getElementById("backBtn"),
+    lectureTitle: document.getElementById("lectureTitle"),
+    topDownloadBtn: document.getElementById("topDownloadBtn"),
+    moreMenuBtn: document.getElementById("moreMenuBtn"),
+    moreMenuPopover: document.getElementById("moreMenuPopover"),
+    copyStreamUrlBtn: document.getElementById("copyStreamUrlBtn"),
+    toggleFitBtn: document.getElementById("toggleFitBtn"),
+    toggleFitLabel: document.getElementById("toggleFitLabel"),
+    reloadStreamBtn: document.getElementById("reloadStreamBtn"),
+    screenLockBtn: document.getElementById("screenLockBtn"),
+    lockIconSvg: document.getElementById("lockIconSvg"),
+    audioModeOverlay: document.getElementById("audioModeOverlay"),
+    audioModeTitle: document.getElementById("audioModeTitle"),
+    stageLoading: document.getElementById("stageLoading"),
+    stageLoadingText: document.getElementById("stageLoadingText"),
+    stageError: document.getElementById("stageError"),
+    stageErrorMessage: document.getElementById("stageErrorMessage"),
+    retryStreamBtn: document.getElementById("retryStreamBtn"),
+    copyErrorUrlBtn: document.getElementById("copyErrorUrlBtn"),
+    settingsMenuBackdrop: document.getElementById("settingsMenuBackdrop"),
+    settingsMenuCard: document.getElementById("settingsMenuCard"),
+    currentTimeLabel: document.getElementById("currentTimeLabel"),
+    durationLabel: document.getElementById("durationLabel"),
+    sleepBadgeText: document.getElementById("sleepBadgeText"),
+    seekTrack: document.getElementById("seekTrack"),
+    seekBuffered: document.getElementById("seekBuffered"),
+    seekPlayed: document.getElementById("seekPlayed"),
+    seekThumb: document.getElementById("seekThumb"),
+    playPauseBtn: document.getElementById("playPauseBtn"),
+    playPauseIcon: document.getElementById("playPauseIcon"),
+    rewindBtn: document.getElementById("rewindBtn"),
+    forwardBtn: document.getElementById("forwardBtn"),
+    muteBtn: document.getElementById("muteBtn"),
+    volumeIcon: document.getElementById("volumeIcon"),
+    volumeSlider: document.getElementById("volumeSlider"),
+    audioModeBtn: document.getElementById("audioModeBtn"),
+    settingsBtn: document.getElementById("settingsBtn"),
+    pipBtn: document.getElementById("pipBtn"),
+    fullscreenBtn: document.getElementById("fullscreenBtn"),
+    resourcePanel: document.getElementById("resourcePanel"),
+    panelHeading: document.getElementById("panelHeading"),
+    closePanelBtn: document.getElementById("closePanelBtn"),
+    panelRestoreBar: document.getElementById("panelRestoreBar"),
+    restorePanelBtn: document.getElementById("restorePanelBtn"),
+    tabTimeline: document.getElementById("tabTimeline"),
+    tabSlides: document.getElementById("tabSlides"),
+    tabAttachments: document.getElementById("tabAttachments"),
+    resourceBody: document.getElementById("resourceBody"),
+    slideLightbox: document.getElementById("slideLightbox"),
+    lightboxMeta: document.getElementById("lightboxMeta"),
+    lightboxJumpBtn: document.getElementById("lightboxJumpBtn"),
+    lightboxDownloadBtn: document.getElementById("lightboxDownloadBtn"),
+    lightboxCloseBtn: document.getElementById("lightboxCloseBtn"),
+    lightboxPrevBtn: document.getElementById("lightboxPrevBtn"),
+    lightboxNextBtn: document.getElementById("lightboxNextBtn"),
+    lightboxImg: document.getElementById("lightboxImg"),
+    watchToast: document.getElementById("watchToast"),
+  };
+
+  const wState = {
+    batchId: "",
+    subjectId: "",
+    hexSubjectId: "",
+    lectureId: "",
+    title: "Lecture Video",
+    durationText: "",
+    fallbackUrl: "",
+    returnHash: "",
+    activeTab: "attachments",
+    settingsView: "root",
+    speed: 1,
+    audioMode: false,
+    isLocked: false,
+    isFillZoom: false,
+    sleepMinutes: 0,
+    sleepEndsAt: 0,
+    sleepIntervalId: null,
+    controlsHideTimer: null,
+    toastTimer: null,
+    playToken: 0,
+    hlsInstance: null,
+    shakaInstance: null,
+    nativeTimer: null,
+    steps: [],
+    stepIndex: 0,
+    activeStreamUrl: "",
+    activeCopyUrl: "",
+    lastApiError: "",
+    qualityMode: { type: "single", entries: [], selectedValue: "-1" },
+    attachments: [],
+    attachmentsLoaded: false,
+    attachmentsError: "",
+    timeline: [],
+    slides: [],
+    slidesLoaded: false,
+    slidesError: "",
+    currentSlideIdx: -1,
+    lightboxIdx: 0,
+  };
+
+  function showToast(msg) {
+    if (!dom.watchToast) return;
+    dom.watchToast.textContent = msg;
+    dom.watchToast.classList.add("is-visible");
+    clearTimeout(wState.toastTimer);
+    wState.toastTimer = setTimeout(() => {
+      dom.watchToast.classList.remove("is-visible");
+    }, 2200);
+  }
+
+  function formatSeconds(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(rem)}` : `${mins}:${pad(rem)}`;
+  }
+
+  function parseTimestampToSeconds(val) {
+    if (val === null || val === undefined || val === "") return null;
+    if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.floor(val));
+    const str = String(val).trim();
+    if (/^\d+(\.\d+)?$/.test(str)) return Math.max(0, Math.floor(Number(str)));
+    const parts = str.split(":").map((p) => Number(p));
+    if (parts.every((n) => Number.isFinite(n))) {
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+    }
+    return null;
+  }
+
+  function setLectureTitle(title) {
+    const clean = String(title || "Lecture Video").trim();
+    wState.title = clean;
+    if (dom.lectureTitle) dom.lectureTitle.textContent = clean;
+    if (dom.audioModeTitle) dom.audioModeTitle.textContent = clean;
+    document.title = `${clean} — Watch`;
+  }
+
+  function hideTopDownloadBtn() {
+    if (!dom.topDownloadBtn) return;
+    dom.topDownloadBtn.style.display = "none";
+    dom.topDownloadBtn.setAttribute("href", "#");
+  }
+
+  function showTopDownloadBtn(activeUrl) {
+    if (!dom.topDownloadBtn) return;
+    const href = buildLectureDownloaderUrl(activeUrl);
+    if (!href) {
+      hideTopDownloadBtn();
+      return;
+    }
+    dom.topDownloadBtn.setAttribute("href", href);
+    dom.topDownloadBtn.style.display = "inline-flex";
+  }
+
+  function showStageLoading(msg = "Loading lecture stream...") {
+    if (dom.stageError) dom.stageError.style.display = "none";
+    if (dom.stageLoadingText) dom.stageLoadingText.textContent = msg;
+    if (dom.stageLoading) dom.stageLoading.style.display = "flex";
+  }
+
+  function hideStageLoading() {
+    if (dom.stageLoading) dom.stageLoading.style.display = "none";
+  }
+
+  function showStageError(message, copyUrl = "") {
+    hideStageLoading();
+    hideTopDownloadBtn();
+    if (dom.stageErrorMessage) dom.stageErrorMessage.textContent = message;
+    const printableCopy = toPlayableWorkerCopyUrl(copyUrl);
+    if (dom.copyErrorUrlBtn) {
+      dom.copyErrorUrlBtn.style.display = printableCopy ? "inline-flex" : "none";
+      dom.copyErrorUrlBtn.dataset.url = printableCopy;
+    }
+    if (dom.stageError) dom.stageError.style.display = "flex";
+  }
+
+  async function destroyWatchPlayers() {
+    if (wState.nativeTimer) {
+      clearTimeout(wState.nativeTimer);
+      wState.nativeTimer = null;
+    }
+    if (wState.hlsInstance) {
+      try {
+        wState.hlsInstance.destroy();
+      } catch {
+        // ignore
+      }
+      wState.hlsInstance = null;
+    }
+    if (wState.shakaInstance) {
+      try {
+        await wState.shakaInstance.destroy();
+      } catch {
+        // ignore
+      }
+      wState.shakaInstance = null;
+    }
+    if (dom.video) {
+      try {
+        dom.video.pause();
+        dom.video.removeAttribute("src");
+        dom.video.load();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function buildWatchGenericSteps(rawUrl) {
+    const clean = normalizeStreamUrl(rawUrl);
+    if (!clean) return [];
+    if (isBunnyOrTestwaveUrl(clean)) return buildBunnyPlaybackSteps(clean);
+
+    const steps = [];
+    const isMpd = /\.mpd(\?|#|$)/i.test(clean);
+    const isM3u8 = /\.m3u8(\?|#|$)/i.test(clean);
+    const m3u8Url = isMpd ? convertMpdToM3u8Url(clean) : isM3u8 ? clean : "";
+
+    if (m3u8Url) {
+      steps.push({ engine: "hls-proxy", url: m3u8Url, copyUrl: clean });
+      steps.push({ engine: "hls-direct", url: m3u8Url, copyUrl: clean });
+    }
+    if (isMpd) {
+      steps.push({ engine: "shaka-proxy", url: clean, copyUrl: clean });
+      steps.push({ engine: "shaka-direct", url: clean, copyUrl: clean });
+    }
+    steps.push({ engine: "native-direct", url: m3u8Url || clean, copyUrl: clean });
+    return steps;
+  }
+
+  function advanceWatchStep(token) {
+    if (token !== wState.playToken) return;
+    runWatchStep(wState.stepIndex + 1, token);
+  }
+
+  async function runWatchStep(stepIndex = 0, expectedToken = null) {
+    if (expectedToken !== null && expectedToken !== wState.playToken) return;
+    if (stepIndex >= wState.steps.length) {
+      const msg =
+        wState.lastApiError ||
+        "All stream workers and fallback players failed in this browser. Try Retry or copy the stream URL.";
+      showStageError(msg, wState.activeCopyUrl || wState.activeStreamUrl);
+      return;
+    }
+
+    const token = ++wState.playToken;
+    wState.stepIndex = stepIndex;
+    const step = wState.steps[stepIndex];
+
+    hideTopDownloadBtn();
+    showStageLoading(
+      step.engine === "stream-url-api" ? "Fetching stream URL..." : "Loading lecture stream...",
+    );
+    await destroyWatchPlayers();
+    if (token !== wState.playToken) return;
+
+    if (step.engine === "stream-url-api") {
+      try {
+        const hexSub = wState.hexSubjectId || wState.subjectId;
+        let resolved;
+        try {
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000);
+        } catch (firstErr) {
+          if (wState.subjectId && wState.subjectId !== hexSub) {
+            resolved = await fetchStreamUrlPayload(
+              wState.batchId,
+              wState.subjectId,
+              wState.lectureId,
+              20000,
+            );
+          } else {
+            throw firstErr;
+          }
+        }
+        if (token !== wState.playToken) return;
+
+        const resolvedTitle = String(resolved.details?.title || "").trim();
+        if (
+          resolvedTitle &&
+          !/^physics wallah lecture$/i.test(resolvedTitle) &&
+          (!wState.title || wState.title === "Lecture Video")
+        ) {
+          setLectureTitle(resolvedTitle);
+        }
+
+        const injected =
+          resolved.isTestwaveOrBunny || isBunnyOrTestwaveUrl(resolved.rawStreamUrl)
+            ? buildBunnyPlaybackSteps(resolved.rawStreamUrl)
+            : buildWatchGenericSteps(resolved.rawStreamUrl);
+        if (injected.length > 0) {
+          wState.steps.splice(stepIndex + 1, 0, ...injected);
+        }
+      } catch (err) {
+        if (token !== wState.playToken) return;
+        wState.lastApiError = err?.rawApiResponse || err?.message || String(err);
+      }
+      advanceWatchStep(token);
+      return;
+    }
+
+    wState.activeStreamUrl = step.url;
+    wState.activeCopyUrl = step.copyUrl || step.url;
+
+    if (step.engine === "hls-direct" || step.engine === "hls-proxy") {
+      const ok = await ensureHlsLoaded();
+      if (token !== wState.playToken) return;
+      if (!ok || !window.Hls || !window.Hls.isSupported()) {
+        advanceWatchStep(token);
+        return;
+      }
+      playWatchHlsStep(
+        step.url,
+        step.copyUrl || step.url,
+        token,
+        step.engine === "hls-proxy",
+        0,
+        1,
+        -1,
+        Boolean(step.longFragTimeout),
+      );
+    } else if (step.engine === "shaka-proxy" || step.engine === "shaka-direct") {
+      await playWatchShakaStep(step.url, token, step.engine === "shaka-proxy", 0, 1);
+    } else if (step.engine === "native-direct") {
+      playWatchNativeStep(step.url, token, step.longFragTimeout ? 20000 : 7000);
+    } else {
+      advanceWatchStep(token);
+    }
+  }
+
+  function playWatchHlsStep(
+    hlsUrl,
+    copyUrl,
+    token,
+    useProxy = false,
+    proxyIndex = 0,
+    triedCount = 1,
+    resumeTime = -1,
+    longFragTimeout = false,
+  ) {
+    if (token !== wState.playToken) return;
+
+    const bunnyWorkerIdx = !useProxy ? getBunnyWorkerIndexFromUrl(hlsUrl) : -1;
+    const isBunnyWorker = bunnyWorkerIdx >= 0;
+    const useProgressive =
+      !useProxy && (isBunnyWorker || longFragTimeout) && typeof window.fetch === "function";
+
+    let baseDirUrl = "";
+    let bucketRootUrl = "";
+    let queryString = "";
+    try {
+      const parsed = new URL(hlsUrl, window.location.href);
+      queryString = parsed.search;
+      baseDirUrl = `${parsed.origin}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1)}`;
+      bucketRootUrl = getBucketRootUrl(parsed.href) || baseDirUrl;
+    } catch {
+      // ignore
+    }
+
+    let mediaRetries = 0;
+    let exited = false;
+
+    const hlsConfig = {
+      enableSoftwareAES: true,
+      enableWorker: true,
+      lowLatencyMode: false,
+      autoStartLoad: true,
+      startFragPrefetch: true,
+      startPosition: resumeTime > 0 ? resumeTime : -1,
+      progressive: useProgressive,
+      maxBufferLength: 30,
+      maxMaxBufferLength: longFragTimeout ? 600 : 120,
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: longFragTimeout ? 25000 : 8000,
+          maxLoadTimeMs: longFragTimeout ? 30000 : 12000,
+          timeoutRetry: { maxNumRetry: isBunnyWorker ? 1 : 0, retryDelayMs: 600, maxRetryDelayMs: 2000 },
+          errorRetry: { maxNumRetry: isBunnyWorker ? 1 : 0, retryDelayMs: 600, maxRetryDelayMs: 2000 },
+        },
+      },
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: longFragTimeout ? 30000 : 8000,
+          maxLoadTimeMs: longFragTimeout ? 60000 : 12000,
+          timeoutRetry: { maxNumRetry: isBunnyWorker ? 1 : 2, retryDelayMs: 800, maxRetryDelayMs: 2500 },
+          errorRetry: { maxNumRetry: isBunnyWorker ? 1 : 0, retryDelayMs: 800, maxRetryDelayMs: 2500 },
+        },
+      },
+    };
+
+    if (useProgressive) {
+      hlsConfig.fetchSetup = (context, initParams) =>
+        new Request(String(context?.url || ""), { ...initParams, credentials: "omit" });
+    } else {
+      hlsConfig.xhrSetup = (xhr, rawUrl) => {
+        xhr.withCredentials = false;
+        const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
+        const isSignedCf = /Signature=|Key-Pair-Id=|Policy=/i.test(queryString);
+        let finalUpstream = unwrapped;
+        if (
+          unwrapped.includes("get-hls-key") ||
+          (unwrapped.includes("enc.key") && bucketRootUrl && !unwrapped.startsWith(bucketRootUrl))
+        ) {
+          finalUpstream = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, isSignedCf ? queryString : "");
+        } else if (isSignedCf) {
+          finalUpstream = appendQueryToSegment(unwrapped, queryString);
+        }
+        const transport = useProxy ? buildStreamProxyUrl(finalUpstream, proxyIndex) : finalUpstream;
+        if (transport !== rawUrl) xhr.open("GET", transport, true);
+      };
+    }
+
+    const hls = new window.Hls(hlsConfig);
+    wState.hlsInstance = hls;
+    wState.activeStreamUrl = hlsUrl;
+    wState.activeCopyUrl = isBunnyWorker ? hlsUrl : copyUrl;
+
+    const markReady = () => {
+      if (token !== wState.playToken) return;
+      hideStageLoading();
+      showTopDownloadBtn(hlsUrl);
+      dom.video.removeEventListener("loadeddata", markReady);
+      dom.video.removeEventListener("canplay", markReady);
+      dom.video.removeEventListener("playing", markReady);
+    };
+
+    dom.video.addEventListener("loadeddata", markReady);
+    dom.video.addEventListener("canplay", markReady);
+    dom.video.addEventListener("playing", markReady);
+    hls.attachMedia(dom.video);
+    hls.loadSource(useProxy ? buildStreamProxyUrl(hlsUrl, proxyIndex) : hlsUrl);
+
+    hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+      if (token !== wState.playToken) return;
+      if (isBunnyWorker) state.bunnyWorkerIndex = bunnyWorkerIdx;
+
+      const levels = (data.levels || []).map((lvl, idx) => ({
+        value: String(idx),
+        height: Number(lvl.height || 0),
+        label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
+      }));
+      const unique = [];
+      const seenH = new Set();
+      levels
+        .sort((a, b) => b.height - a.height)
+        .forEach((l) => {
+          if (l.height > 0 && seenH.has(l.height)) return;
+          if (l.height > 0) seenH.add(l.height);
+          unique.push(l);
+        });
+
+      if (unique.length > 1) {
+        wState.qualityMode = { type: "hls", entries: unique, selectedValue: "-1" };
+      } else if (unique.length === 1 && unique[0].height > 0) {
+        wState.qualityMode = { type: "single", entries: unique, selectedValue: unique[0].value };
+      } else {
+        wState.qualityMode = { type: "single", entries: [], selectedValue: "-1" };
+      }
+      if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
+
+      dom.video.playbackRate = wState.speed;
+      dom.video.play().catch(() => {});
+    });
+
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
+      markReady();
+    });
+
+    hls.on(window.Hls.Events.ERROR, (_e, data) => {
+      if (token !== wState.playToken || exited) return;
+      const isNet = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
+      const code = data?.response?.code || 0;
+      const isCritical =
+        isNet &&
+        [
+          window.Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
+          window.Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT,
+          window.Hls.ErrorDetails.LEVEL_LOAD_ERROR,
+          window.Hls.ErrorDetails.KEY_LOAD_ERROR,
+        ].includes(data.details);
+
+      if (!data.fatal && !isCritical) return;
+
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+        mediaRetries += 1;
+        if (mediaRetries === 2) hls.swapAudioCodec();
+        hls.recoverMediaError();
+        return;
+      }
+
+      if (isBunnyWorker && triedCount < BUNNY_CDN_WORKERS.length) {
+        exited = true;
+        hideTopDownloadBtn();
+        if (code === 0 || code === 403 || code === 429 || code >= 500) {
+          markBunnyWorkerCooldown(bunnyWorkerIdx, code === 429 ? 90000 : 30000);
+        }
+        const nextIdx = getNextHealthyBunnyWorkerIndex(bunnyWorkerIdx);
+        const savedPos = Number.isFinite(dom.video.currentTime) ? dom.video.currentTime : -1;
+        let rawTarget = copyUrl;
+        try {
+          const parsed = new URL(hlsUrl);
+          rawTarget = parsed.searchParams.get("dnurl") || parsed.searchParams.get("url") || rawTarget;
+        } catch {
+          // keep copyUrl
+        }
+        const nextUrl = buildBunnyWorkerUrl(rawTarget, nextIdx);
+        state.bunnyWorkerIndex = nextIdx;
+        wState.activeStreamUrl = nextUrl;
+        wState.activeCopyUrl = nextUrl;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (wState.hlsInstance === hls) wState.hlsInstance = null;
+        playWatchHlsStep(nextUrl, nextUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
+        return;
+      }
+
+      if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
+        exited = true;
+        const nextProxy = (proxyIndex + 1) % STREAM_PROXY_HOSTS.length;
+        const savedPos = Number.isFinite(dom.video.currentTime) ? dom.video.currentTime : -1;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (wState.hlsInstance === hls) wState.hlsInstance = null;
+        playWatchHlsStep(hlsUrl, copyUrl, token, true, nextProxy, triedCount + 1, savedPos, longFragTimeout);
+        return;
+      }
+
+      exited = true;
+      try {
+        hls.destroy();
+      } catch {
+        // ignore
+      }
+      if (wState.hlsInstance === hls) wState.hlsInstance = null;
+      advanceWatchStep(token);
+    });
+  }
+
+  async function playWatchShakaStep(rawMpdUrl, token, useProxy = true, proxyIndex = 0, triedCount = 1) {
+    if (token !== wState.playToken) return;
+    const loaded = await ensureShakaLoaded();
+    if (token !== wState.playToken) return;
+    if (!loaded || !window.shaka?.Player) {
+      advanceWatchStep(token);
+      return;
+    }
+
+    let queryString = "";
+    let baseDirUrl = "";
+    let bucketRootUrl = "";
+    try {
+      const parsed = new URL(rawMpdUrl);
+      queryString = parsed.search;
+      baseDirUrl = `${parsed.origin}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1)}`;
+      bucketRootUrl = getBucketRootUrl(rawMpdUrl) || baseDirUrl;
+    } catch {
+      advanceWatchStep(token);
+      return;
+    }
+
+    try {
+      window.shaka.polyfill?.installAll();
+      const player = new window.shaka.Player();
+      wState.shakaInstance = player;
+      await player.attach(dom.video);
+
+      player.getNetworkingEngine().registerRequestFilter((_type, request) => {
+        request.uris = request.uris.map((u) => {
+          const unwrapped = unwrapStreamProxyUrl(u, baseDirUrl);
+          let modified = unwrapped;
+          if (unwrapped.includes("get-hls-key")) {
+            modified = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, queryString);
+          } else if (queryString) {
+            modified = appendQueryToSegment(unwrapped, queryString);
+          }
+          return useProxy ? buildStreamProxyUrl(modified, proxyIndex) : modified;
+        });
+      });
+
+      await player.load(useProxy ? buildStreamProxyUrl(rawMpdUrl, proxyIndex) : rawMpdUrl);
+      if (token !== wState.playToken) return;
+
+      const heights = Array.from(
+        new Set(
+          player
+            .getVariantTracks()
+            .map((t) => Number(t.height || 0))
+            .filter((h) => h > 0),
+        ),
+      ).sort((a, b) => b - a);
+      wState.qualityMode = {
+        type: heights.length > 1 ? "shaka" : "single",
+        entries: heights.map((h) => ({ value: String(h), height: h, label: `${h}p` })),
+        selectedValue: "-1",
+      };
+
+      hideStageLoading();
+      showTopDownloadBtn(rawMpdUrl);
+      dom.video.playbackRate = wState.speed;
+      dom.video.play().catch(() => {});
+    } catch {
+      if (token !== wState.playToken) return;
+      if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
+        await playWatchShakaStep(
+          rawMpdUrl,
+          token,
+          true,
+          (proxyIndex + 1) % STREAM_PROXY_HOSTS.length,
+          triedCount + 1,
+        );
+        return;
+      }
+      advanceWatchStep(token);
+    }
+  }
+
+  function playWatchNativeStep(streamUrl, token, timeoutMs = 7000) {
+    if (token !== wState.playToken) return;
+    let settled = false;
+    const finish = (ok) => {
+      if (settled || token !== wState.playToken) return;
+      settled = true;
+      clearTimeout(wState.nativeTimer);
+      wState.nativeTimer = null;
+      dom.video.removeEventListener("loadedmetadata", onReady);
+      dom.video.removeEventListener("canplay", onReady);
+      dom.video.removeEventListener("error", onError);
+      if (ok) {
+        hideStageLoading();
+        showTopDownloadBtn(streamUrl);
+        dom.video.playbackRate = wState.speed;
+        dom.video.play().catch(() => {});
+      } else {
+        advanceWatchStep(token);
+      }
+    };
+    const onReady = () => finish(true);
+    const onError = () => finish(false);
+    dom.video.addEventListener("loadedmetadata", onReady, { once: true });
+    dom.video.addEventListener("canplay", onReady, { once: true });
+    dom.video.addEventListener("error", onError, { once: true });
+    wState.nativeTimer = setTimeout(() => finish(false), timeoutMs);
+    dom.video.src = streamUrl;
+  }
+
+  async function fetchScheduleDetailsAndAttachments() {
+    const { batchId, hexSubjectId, subjectId, lectureId } = wState;
+    if (!batchId || !lectureId) {
+      wState.attachmentsLoaded = true;
+      renderResourceBody();
+      return;
+    }
+
+    const sub = hexSubjectId || subjectId;
+    try {
+      const res = await fetch(
+        `${API_BASE}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
+      );
+      const json = await res.json();
+      const data = json?.data || {};
+
+      const resolvedTitle = data.topic || data.videoDetails?.name || "";
+      if (resolvedTitle && (!wState.title || wState.title === "Lecture Video")) {
+        setLectureTitle(resolvedTitle);
+      }
+
+      const list = [];
+      const seen = new Set();
+      const pushAtt = (title, url, groupLabel, subtitle) => {
+        const clean = String(url || "").trim();
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        list.push({ title: title || "Class Notes", url: clean, groupLabel, subtitle });
+      };
+
+      for (const hw of data.homeworkIds || []) {
+        const groupLabel = /dpp/i.test(hw.note || hw.topic || "") ? "DPP" : "NOTES";
+        const subtitle = hw.note || (groupLabel === "DPP" ? "Daily Practice Problems" : "Class Notes");
+        for (const a of hw.attachmentIds || []) {
+          const directUrl =
+            a.url ||
+            a.download_url ||
+            a.fileUrl ||
+            (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+          const name = (a.name || hw.topic || "Class Notes").replace(/\.pdf$/i, "");
+          pushAtt(name, directUrl, groupLabel, subtitle);
+        }
+      }
+
+      for (const a of data.attachmentIds || []) {
+        const directUrl =
+          a.url ||
+          a.download_url ||
+          a.fileUrl ||
+          (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+        const name = (a.name || data.topic || "Class Notes").replace(/\.pdf$/i, "");
+        pushAtt(name, directUrl, "NOTES", "Class Notes");
+      }
+
+      wState.attachments = list;
+      wState.timeline = Array.isArray(data.timeline) ? data.timeline : [];
+      wState.attachmentsLoaded = true;
+      wState.attachmentsError = "";
+    } catch (err) {
+      wState.attachmentsLoaded = true;
+      wState.attachmentsError = err?.message || "Failed to load attachments";
+    }
+    renderResourceBody();
+  }
+
+  async function fetchLectureSlides() {
+    const { batchId, hexSubjectId, subjectId, lectureId } = wState;
+    if (!batchId || !lectureId) {
+      wState.slidesLoaded = true;
+      renderResourceBody();
+      return;
+    }
+
+    const sub = hexSubjectId || subjectId;
+    const endpoint = `${API_BASE}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/slides`;
+
+    try {
+      const res = await fetch(endpoint);
+      const json = await res.json();
+      const data = json?.data || {};
+      const rawSlides = Array.isArray(data.slides) ? data.slides : [];
+
+      const parsedSlides = rawSlides
+        .map((s, i) => {
+          const imgObj = s?.img || {};
+          const fullUrl =
+            imgObj.baseUrl && imgObj.key
+              ? `${imgObj.baseUrl}${imgObj.key}`
+              : s?.imageUrl && /^https?:\/\//i.test(s.imageUrl)
+                ? s.imageUrl
+                : "";
+          const seconds = parseTimestampToSeconds(s?.timeStamp);
+          return {
+            id: s?._id || `slide-${i}`,
+            serialNumber: Number(s?.serialNumber) || i + 1,
+            name: s?.name || `Slide ${i + 1}`,
+            imgUrl: fullUrl,
+            seconds,
+          };
+        })
+        .filter((s) => s.imgUrl || s.seconds !== null)
+        .sort((a, b) => a.serialNumber - b.serialNumber);
+
+      wState.slides = parsedSlides;
+      if (wState.timeline.length === 0 && Array.isArray(data.timeline) && data.timeline.length > 0) {
+        wState.timeline = data.timeline;
+      }
+      wState.slidesLoaded = true;
+      wState.slidesError = "";
+    } catch (err) {
+      wState.slidesLoaded = true;
+      wState.slidesError = err?.message || "Failed to load slides";
+    }
+    renderResourceBody();
+  }
+
+  function updatePlayPauseIcon() {
+    if (!dom.playPauseIcon) return;
+    dom.playPauseIcon.innerHTML = dom.video.paused
+      ? '<polygon points="6 4 20 12 6 20 6 4"></polygon>'
+      : '<rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect>';
+  }
+
+  function updateVolumeIcon() {
+    if (!dom.volumeIcon) return;
+    const muted = dom.video.muted || dom.video.volume === 0;
+    dom.volumeIcon.innerHTML = muted
+      ? '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><line x1="23" y1="9" x2="17" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"></line><line x1="17" y1="9" x2="23" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"></line>'
+      : '<path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>';
+  }
+
+  function scheduleHideStageChrome() {
+    clearTimeout(wState.controlsHideTimer);
+    dom.playerStage.classList.remove("controls-hidden");
+    if (!dom.video.paused && !wState.isLocked && dom.settingsMenuBackdrop.style.display === "none") {
+      wState.controlsHideTimer = setTimeout(() => {
+        dom.playerStage.classList.add("controls-hidden");
+      }, 3500);
+    }
+  }
+
+  function toggleAudioMode(forceVal = null) {
+    wState.audioMode = forceVal !== null ? Boolean(forceVal) : !wState.audioMode;
+    dom.video.classList.toggle("is-audio-hidden", wState.audioMode);
+    dom.audioModeOverlay.style.display = wState.audioMode ? "flex" : "none";
+    dom.audioModeBtn.classList.toggle("is-active", wState.audioMode);
+    showToast(wState.audioMode ? "Audio Mode On" : "Audio Mode Off");
+    if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
+  }
+
+  function toggleScreenLock() {
+    wState.isLocked = !wState.isLocked;
+    dom.playerStage.classList.toggle("is-locked", wState.isLocked);
+    dom.screenLockBtn.classList.toggle("is-locked", wState.isLocked);
+    dom.lockIconSvg.innerHTML = wState.isLocked
+      ? '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>'
+      : '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path>';
+    if (wState.isLocked) {
+      closeSettingsMenu();
+      dom.moreMenuPopover.style.display = "none";
+      showToast("Screen Locked");
+    } else {
+      scheduleHideStageChrome();
+      showToast("Screen Unlocked");
+    }
+  }
+
+  function setSleepTimer(minutes) {
+    clearInterval(wState.sleepIntervalId);
+    wState.sleepIntervalId = null;
+    wState.sleepMinutes = minutes;
+    wState.sleepEndsAt = 0;
+
+    if (minutes === 0) {
+      dom.sleepBadgeText.style.display = "none";
+      dom.sleepBadgeText.textContent = "";
+      dom.settingsBtn?.classList.remove("is-active");
+      showToast("Sleep Timer Off");
+      return;
+    }
+    if (minutes === -1) {
+      dom.sleepBadgeText.style.display = "inline";
+      dom.sleepBadgeText.textContent = "Sleep: End of lecture";
+      dom.settingsBtn?.classList.add("is-active");
+      showToast("Sleep timer set for end of lecture");
+      return;
+    }
+
+    wState.sleepEndsAt = Date.now() + minutes * 60 * 1000;
+    dom.settingsBtn?.classList.add("is-active");
+    const tick = () => {
+      const remainingSec = Math.ceil((wState.sleepEndsAt - Date.now()) / 1000);
+      if (remainingSec <= 0) {
+        clearInterval(wState.sleepIntervalId);
+        wState.sleepIntervalId = null;
+        wState.sleepMinutes = 0;
+        wState.sleepEndsAt = 0;
+        dom.sleepBadgeText.style.display = "none";
+        dom.settingsBtn?.classList.remove("is-active");
+        dom.video.pause();
+        showToast("Sleep timer ended — playback paused");
+        if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
+        return;
+      }
+      dom.sleepBadgeText.style.display = "inline";
+      dom.sleepBadgeText.textContent = `Sleep ${formatSeconds(remainingSec)}`;
+      const liveVal = dom.settingsMenuCard?.querySelector("[data-sleep-live-label]");
+      if (liveVal) liveVal.textContent = formatSeconds(remainingSec);
+    };
+    tick();
+    wState.sleepIntervalId = setInterval(tick, 1000);
+    showToast(`Sleep timer set for ${minutes} min`);
+  }
+
+  function getSpeedLabel() {
+    const match = SPEED_OPTIONS.find((s) => s.value === wState.speed);
+    return match ? match.label : `${wState.speed}x`;
+  }
+
+  function getQualityLabel() {
+    const q = wState.qualityMode;
+    if (!q || q.selectedValue === "-1") return "Auto";
+    const found = q.entries.find((e) => e.value === q.selectedValue);
+    return found ? found.label : "Auto";
+  }
+
+  function getSleepLabel() {
+    if (wState.sleepMinutes === 0) return "Off";
+    if (wState.sleepMinutes === -1) return "End";
+    if (wState.sleepEndsAt > Date.now()) {
+      return formatSeconds(Math.ceil((wState.sleepEndsAt - Date.now()) / 1000));
+    }
+    return `${wState.sleepMinutes}m`;
+  }
+
+  function applyQuality(val) {
+    wState.qualityMode.selectedValue = String(val);
+    const num = Number(val);
+    if (wState.hlsInstance) {
+      wState.hlsInstance.currentLevel = num === -1 ? -1 : num;
+    } else if (wState.shakaInstance) {
+      if (num === -1) {
+        wState.shakaInstance.configure({ abr: { enabled: true } });
+      } else {
+        const tracks = wState.shakaInstance
+          .getVariantTracks()
+          .filter((t) => Number(t.height) === num)
+          .sort((a, b) => b.bandwidth - a.bandwidth);
+        if (tracks[0]) {
+          wState.shakaInstance.configure({ abr: { enabled: false } });
+          wState.shakaInstance.selectVariantTrack(tracks[0], true);
+        }
+      }
+    }
+    showToast(`Quality: ${getQualityLabel()}`);
+    wState.settingsView = "root";
+    renderSettingsMenu();
+  }
+
+  function openSettingsMenu() {
+    wState.settingsView = "root";
+    renderSettingsMenu();
+    dom.settingsMenuBackdrop.style.display = "flex";
+    dom.moreMenuPopover.style.display = "none";
+  }
+
+  function closeSettingsMenu() {
+    dom.settingsMenuBackdrop.style.display = "none";
+  }
+
+  function renderSettingsMenu() {
+    const chevron =
+      '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>';
+    const backArrow =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>';
+
+    if (wState.settingsView === "root") {
+      dom.settingsMenuCard.innerHTML = `
+        <button type="button" class="settings-row" data-settings-nav="speed">
+          <span>Speed</span>
+          <span class="settings-row-value ${wState.speed !== 1 ? "is-active" : ""}">${escapeHtml(getSpeedLabel())} ${chevron}</span>
+        </button>
+        <button type="button" class="settings-row" data-settings-nav="quality">
+          <span>Quality</span>
+          <span class="settings-row-value ${wState.qualityMode.selectedValue !== "-1" ? "is-active" : ""}">${escapeHtml(getQualityLabel())} ${chevron}</span>
+        </button>
+        <button type="button" class="settings-row" data-settings-action="audio">
+          <span>Audio Mode</span>
+          <span class="settings-row-value ${wState.audioMode ? "is-active" : ""}">${wState.audioMode ? "On" : "Off"} ${chevron}</span>
+        </button>
+        <button type="button" class="settings-row" data-settings-nav="sleep">
+          <span>Sleep Timer</span>
+          <span class="settings-row-value ${wState.sleepMinutes !== 0 ? "is-active" : ""}"><span data-sleep-live-label>${escapeHtml(getSleepLabel())}</span> ${chevron}</span>
+        </button>
+      `;
+      return;
+    }
+
+    if (wState.settingsView === "speed") {
+      dom.settingsMenuCard.innerHTML = `
+        <div class="settings-submenu-header">
+          <button type="button" class="settings-back-btn" data-settings-nav="root" aria-label="Back">${backArrow}</button>
+          <span class="settings-submenu-title">Playback Speed</span>
+        </div>
+        ${SPEED_OPTIONS.map(
+          (opt) => `
+          <button type="button" class="settings-row" data-set-speed="${opt.value}">
+            <span>${opt.label}</span>
+            <span class="settings-option-check">${wState.speed === opt.value ? "✓" : ""}</span>
+          </button>
+        `,
+        ).join("")}
+      `;
+      return;
+    }
+
+    if (wState.settingsView === "quality") {
+      const items = [{ value: "-1", label: "Auto" }, ...(wState.qualityMode.entries || [])];
+      dom.settingsMenuCard.innerHTML = `
+        <div class="settings-submenu-header">
+          <button type="button" class="settings-back-btn" data-settings-nav="root" aria-label="Back">${backArrow}</button>
+          <span class="settings-submenu-title">Video Quality</span>
+        </div>
+        ${items
+          .map(
+            (opt) => `
+          <button type="button" class="settings-row" data-set-quality="${escapeHtml(opt.value)}">
+            <span>${escapeHtml(opt.label)}</span>
+            <span class="settings-option-check">${wState.qualityMode.selectedValue === opt.value ? "✓" : ""}</span>
+          </button>
+        `,
+          )
+          .join("")}
+      `;
+      return;
+    }
+
+    if (wState.settingsView === "sleep") {
+      const isCustomActive =
+        wState.sleepMinutes > 0 && !SLEEP_OPTIONS.some((o) => o.value === wState.sleepMinutes);
+      dom.settingsMenuCard.innerHTML = `
+        <div class="settings-submenu-header">
+          <button type="button" class="settings-back-btn" data-settings-nav="root" aria-label="Back">${backArrow}</button>
+          <span class="settings-submenu-title">Sleep Timer</span>
+        </div>
+        ${SLEEP_OPTIONS.map(
+          (opt) => `
+          <button type="button" class="settings-row" data-set-sleep="${opt.value}">
+            <span>${opt.label}</span>
+            <span class="settings-option-check">${wState.sleepMinutes === opt.value ? "✓" : ""}</span>
+          </button>
+        `,
+        ).join("")}
+        <form class="settings-custom-sleep" data-custom-sleep-form>
+          <input
+            type="number"
+            min="1"
+            max="300"
+            inputmode="numeric"
+            placeholder="Custom minutes (1-300)"
+            value="${isCustomActive ? wState.sleepMinutes : ""}"
+            aria-label="Custom sleep timer minutes"
+          />
+          <button type="submit" class="watch-btn watch-btn-primary">Set</button>
+        </form>
+      `;
+    }
+  }
+
+  function setActiveTab(tab) {
+    wState.activeTab = tab;
+    const headingMap = { timeline: "Timeline", slides: "Slides", attachments: "Attachments" };
+    dom.panelHeading.textContent = headingMap[tab] || "Attachments";
+
+    [
+      [dom.tabTimeline, "timeline"],
+      [dom.tabSlides, "slides"],
+      [dom.tabAttachments, "attachments"],
+    ].forEach(([btn, key]) => {
+      const isActive = key === tab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+    });
+    renderResourceBody();
+  }
+
+  function seekVideoTo(seconds) {
+    if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return;
+    dom.video.currentTime = Math.max(0, seconds);
+    dom.video.play().catch(() => {});
+    showToast(`Jumped to ${formatSeconds(seconds)}`);
+  }
+
+  async function downloadAttachmentPdf(url, title) {
+    const filename = cleanPdfFilename(title);
+    showToast("Downloading PDF...");
+    try {
+      const res = await fetch(url, { mode: "cors" });
+      if (!res.ok) throw new Error("CORS blocked");
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
+    } catch {
+      const a = document.createElement("a");
+      a.href = toDirectStaticPwUrl(url);
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  }
+
+  function renderAttachmentsTab() {
+    if (!wState.attachmentsLoaded) {
+      dom.resourceBody.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+      return;
+    }
+    if (wState.attachmentsError && wState.attachments.length === 0) {
+      dom.resourceBody.innerHTML = `<div class="empty-state-box">${escapeHtml(wState.attachmentsError)}</div>`;
+      return;
+    }
+    if (wState.attachments.length === 0) {
+      dom.resourceBody.innerHTML = '<div class="empty-state-box">No notes or attachments available for this lecture.</div>';
+      return;
+    }
+
+    const grouped = new Map();
+    wState.attachments.forEach((att, idx) => {
+      const key = att.groupLabel || "NOTES";
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push({ ...att, idx });
+    });
+
+    let html = "";
+    for (const [groupName, items] of grouped.entries()) {
+      html += `<div class="section-label">${escapeHtml(groupName)} (${items.length})</div>`;
+      html += `<div class="attachment-list">`;
+      for (const att of items) {
+        const directOpenUrl = toDirectStaticPwUrl(att.url);
+        html += `
+          <div class="attachment-card">
+            <div class="pdf-icon-box" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <span class="pdf-mini-tag">PDF</span>
+            </div>
+            <div class="attachment-info">
+              <div class="attachment-title" title="${escapeHtml(att.title)}">${escapeHtml(att.title)}</div>
+              <div class="attachment-sub">${escapeHtml(att.subtitle)}</div>
+            </div>
+            <div class="attachment-actions">
+              <a class="att-icon-btn" href="${escapeHtml(directOpenUrl)}" target="_blank" rel="noopener noreferrer" title="View PDF" aria-label="View PDF">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </a>
+              <a class="att-icon-btn" href="${escapeHtml(directOpenUrl)}" target="_blank" rel="noopener noreferrer" title="Open in new tab" aria-label="Open in new tab">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <line x1="10" y1="14" x2="21" y2="3"></line>
+                </svg>
+              </a>
+              <button class="att-icon-btn" type="button" data-download-att="${att.idx}" title="Download PDF" aria-label="Download PDF">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        `;
+      }
+      html += `</div>`;
+    }
+    dom.resourceBody.innerHTML = html;
+  }
+
+  function renderSlidesTab() {
+    if (!wState.slidesLoaded) {
+      dom.resourceBody.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+      return;
+    }
+    if (wState.slidesError && wState.slides.length === 0) {
+      dom.resourceBody.innerHTML = `<div class="empty-state-box">${escapeHtml(wState.slidesError)}</div>`;
+      return;
+    }
+    if (wState.slides.length === 0) {
+      dom.resourceBody.innerHTML = '<div class="empty-state-box">No board slides available for this lecture.</div>';
+      return;
+    }
+
+    dom.resourceBody.innerHTML = `
+      <div class="slides-toolbar">
+        <div class="section-label" style="margin:0;">SLIDES (${wState.slides.length})</div>
+      </div>
+      <div class="slides-grid">
+        ${wState.slides
+          .map(
+            (slide, idx) => `
+            <article class="slide-card ${wState.currentSlideIdx === idx ? "is-current" : ""}" data-slide-card="${idx}">
+              <button type="button" class="slide-thumb-btn" data-open-slide="${idx}" aria-label="Open slide ${slide.serialNumber}">
+                ${
+                  slide.imgUrl
+                    ? `<img src="${escapeHtml(slide.imgUrl)}" alt="Slide ${slide.serialNumber}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+                    : `<div class="slide-thumb-fallback">Slide ${slide.serialNumber}</div>`
+                }
+              </button>
+              <div class="slide-footer">
+                <span class="slide-index">Slide ${slide.serialNumber}</span>
+                ${
+                  slide.seconds !== null
+                    ? `<button type="button" class="slide-seek-btn" data-seek-sec="${slide.seconds}">${formatSeconds(slide.seconds)}</button>`
+                    : ""
+                }
+              </div>
+            </article>
+          `,
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  function renderTimelineTab() {
+    if (!wState.attachmentsLoaded && !wState.slidesLoaded) {
+      dom.resourceBody.innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div>';
+      return;
+    }
+
+    const rawTopics = wState.timeline || [];
+    if (rawTopics.length > 0) {
+      dom.resourceBody.innerHTML = `
+        <div class="section-label">TIMELINE (${rawTopics.length})</div>
+        <div class="timeline-list">
+          ${rawTopics
+            .map((item, idx) => {
+              const label = item.topic || item.title || item.name || `Topic ${idx + 1}`;
+              const sec = parseTimestampToSeconds(item.time ?? item.timeStamp ?? item.startTime);
+              return `
+                <button type="button" class="timeline-item" ${sec !== null ? `data-seek-sec="${sec}"` : ""}>
+                  <span class="timeline-title">${escapeHtml(label)}</span>
+                  ${sec !== null ? `<span class="timeline-time">${formatSeconds(sec)}</span>` : ""}
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+      return;
+    }
+
+    const slideMarkers = wState.slides.filter((s) => s.seconds !== null);
+    if (slideMarkers.length > 0) {
+      dom.resourceBody.innerHTML = `
+        <div class="section-label">SLIDE TIMELINE (${slideMarkers.length})</div>
+        <div class="timeline-list">
+          ${slideMarkers
+            .map(
+              (s) => `
+            <button type="button" class="timeline-item" data-seek-sec="${s.seconds}">
+              <span class="timeline-title">Slide ${s.serialNumber}</span>
+              <span class="timeline-time">${formatSeconds(s.seconds)}</span>
+            </button>
+          `,
+            )
+            .join("")}
+        </div>
+      `;
+      return;
+    }
+
+    dom.resourceBody.innerHTML = '<div class="empty-state-box">No timeline timestamps available for this lecture.</div>';
+  }
+
+  function renderResourceBody() {
+    if (wState.activeTab === "slides") renderSlidesTab();
+    else if (wState.activeTab === "timeline") renderTimelineTab();
+    else renderAttachmentsTab();
+  }
+
+  function syncActiveSlideHighlight(currentSec) {
+    if (!wState.slides.length) return;
+    let activeIdx = -1;
+    for (let i = 0; i < wState.slides.length; i++) {
+      const s = wState.slides[i];
+      if (s.seconds !== null && currentSec >= s.seconds) activeIdx = i;
+    }
+    if (activeIdx !== wState.currentSlideIdx) {
+      wState.currentSlideIdx = activeIdx;
+      if (wState.activeTab === "slides") {
+        document.querySelectorAll("[data-slide-card]").forEach((card) => {
+          card.classList.toggle("is-current", Number(card.dataset.slideCard) === activeIdx);
+        });
+      }
+    }
+  }
+
+  function openSlideLightbox(idx) {
+    if (!wState.slides.length) return;
+    wState.lightboxIdx = Math.max(0, Math.min(idx, wState.slides.length - 1));
+    const slide = wState.slides[wState.lightboxIdx];
+    dom.lightboxImg.src = slide.imgUrl || "";
+    dom.lightboxMeta.textContent = `Slide ${slide.serialNumber} / ${wState.slides.length}${slide.seconds !== null ? ` · ${formatSeconds(slide.seconds)}` : ""}`;
+    dom.lightboxDownloadBtn.setAttribute("href", slide.imgUrl || "#");
+    dom.lightboxJumpBtn.style.display = slide.seconds !== null ? "inline-flex" : "none";
+    dom.slideLightbox.style.display = "flex";
+  }
+
+  function closeSlideLightbox() {
+    dom.slideLightbox.style.display = "none";
+  }
+
+  function startLecturePlayback(resetCooldowns = false) {
+    if (resetCooldowns) {
+      state.bunnyWorkerCooldownUntil = new Array(BUNNY_CDN_WORKERS.length).fill(0);
+      state.bunnyWorkerIndex = 0;
+      state.proxyCooldownUntil = new Array(STREAM_PROXY_HOSTS.length).fill(0);
+    }
+    wState.lastApiError = "";
+    const steps = [];
+    if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
+      steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl));
+    }
+    if (wState.batchId && wState.lectureId) {
+      steps.push({ engine: "stream-url-api" });
+    }
+    if (wState.fallbackUrl && !isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
+      steps.push(...buildWatchGenericSteps(wState.fallbackUrl));
+    }
+    wState.steps = steps;
+    if (steps.length === 0) {
+      showStageError("Missing lecture parameters (?batchId=...&subjectId=...&lectureId=...).");
+      return;
+    }
+    runWatchStep(0);
+  }
+
+  function bindWatchEvents() {
+    dom.backBtn.addEventListener("click", () => {
+      if (wState.returnHash) {
+        window.location.href = `./index.html${wState.returnHash}`;
+      } else if (window.history.length > 1 && document.referrer.includes(window.location.host)) {
+        window.history.back();
+      } else {
+        window.location.href = "./index.html";
+      }
+    });
+
+    dom.moreMenuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dom.moreMenuPopover.style.display = dom.moreMenuPopover.style.display === "block" ? "none" : "block";
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!dom.moreMenuPopover.contains(e.target) && e.target !== dom.moreMenuBtn) {
+        dom.moreMenuPopover.style.display = "none";
+      }
+    });
+
+    dom.copyStreamUrlBtn.addEventListener("click", async () => {
+      dom.moreMenuPopover.style.display = "none";
+      const url = toPlayableWorkerCopyUrl(wState.activeCopyUrl || wState.activeStreamUrl);
+      if (!url) {
+        showToast("No active stream URL yet");
+        return;
+      }
+      const ok = await copyTextToClipboard(url);
+      showToast(ok ? "Copied worker stream URL" : "Copy failed");
+    });
+
+    dom.toggleFitBtn.addEventListener("click", () => {
+      dom.moreMenuPopover.style.display = "none";
+      wState.isFillZoom = !wState.isFillZoom;
+      dom.video.style.objectFit = wState.isFillZoom ? "cover" : "contain";
+      dom.toggleFitLabel.textContent = wState.isFillZoom ? "Fit to Screen" : "Zoom to Fill";
+      showToast(wState.isFillZoom ? "Zoomed to Fill" : "Fit to Screen");
+    });
+
+    dom.reloadStreamBtn.addEventListener("click", () => {
+      dom.moreMenuPopover.style.display = "none";
+      startLecturePlayback(true);
+    });
+
+    dom.screenLockBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleScreenLock();
+    });
+
+    dom.playerStage.addEventListener("mousemove", scheduleHideStageChrome);
+    dom.video.addEventListener("click", () => {
+      if (wState.isLocked) {
+        showToast("Screen locked — tap lock icon to unlock");
+        return;
+      }
+      if (dom.video.paused) dom.video.play().catch(() => {});
+      else dom.video.pause();
+      scheduleHideStageChrome();
+    });
+
+    dom.playPauseBtn.addEventListener("click", () => {
+      if (wState.isLocked) return;
+      if (dom.video.paused) dom.video.play().catch(() => {});
+      else dom.video.pause();
+    });
+
+    dom.rewindBtn.addEventListener("click", () => {
+      if (wState.isLocked) return;
+      dom.video.currentTime = Math.max(0, (dom.video.currentTime || 0) - 10);
+    });
+
+    dom.forwardBtn.addEventListener("click", () => {
+      if (wState.isLocked) return;
+      const max = Number.isFinite(dom.video.duration) ? dom.video.duration : Infinity;
+      dom.video.currentTime = Math.min(max, (dom.video.currentTime || 0) + 10);
+    });
+
+    dom.muteBtn.addEventListener("click", () => {
+      dom.video.muted = !dom.video.muted;
+      dom.volumeSlider.value = dom.video.muted ? "0" : String(dom.video.volume);
+      updateVolumeIcon();
+    });
+
+    dom.volumeSlider.addEventListener("input", () => {
+      const vol = Number(dom.volumeSlider.value);
+      dom.video.volume = vol;
+      dom.video.muted = vol === 0;
+      updateVolumeIcon();
+    });
+
+    dom.audioModeBtn.addEventListener("click", () => toggleAudioMode());
+    dom.settingsBtn.addEventListener("click", () => {
+      if (dom.settingsMenuBackdrop.style.display === "flex") closeSettingsMenu();
+      else openSettingsMenu();
+    });
+
+    dom.pipBtn.addEventListener("click", async () => {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (document.pictureInPictureEnabled && dom.video.requestPictureInPicture) {
+          await dom.video.requestPictureInPicture();
+        } else {
+          showToast("Picture-in-Picture not supported");
+        }
+      } catch {
+        showToast("Play video first for PiP");
+      }
+    });
+
+    dom.fullscreenBtn.addEventListener("click", async () => {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else if (dom.playerStage.requestFullscreen) {
+          await dom.playerStage.requestFullscreen();
+        } else if (dom.video.webkitEnterFullscreen) {
+          dom.video.webkitEnterFullscreen();
+        }
+      } catch {
+        showToast("Fullscreen unavailable");
+      }
+    });
+
+    document.addEventListener("fullscreenchange", () => {
+      dom.playerStage.classList.toggle("is-fullscreen", Boolean(document.fullscreenElement));
+    });
+
+    dom.settingsMenuBackdrop.addEventListener("click", (e) => {
+      if (e.target === dom.settingsMenuBackdrop) closeSettingsMenu();
+    });
+
+    dom.settingsMenuCard.addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.dataset.settingsNav) {
+        wState.settingsView = btn.dataset.settingsNav;
+        renderSettingsMenu();
+        return;
+      }
+      if (btn.dataset.settingsAction === "audio") {
+        toggleAudioMode();
+        return;
+      }
+      if (btn.dataset.setSpeed !== undefined) {
+        wState.speed = Number(btn.dataset.setSpeed) || 1;
+        dom.video.playbackRate = wState.speed;
+        showToast(`Speed: ${getSpeedLabel()}`);
+        wState.settingsView = "root";
+        renderSettingsMenu();
+        return;
+      }
+      if (btn.dataset.setQuality !== undefined) {
+        applyQuality(btn.dataset.setQuality);
+        return;
+      }
+      if (btn.dataset.setSleep !== undefined) {
+        setSleepTimer(Number(btn.dataset.setSleep));
+        wState.settingsView = "root";
+        renderSettingsMenu();
+      }
+    });
+
+    dom.settingsMenuCard.addEventListener("submit", (e) => {
+      const form = e.target.closest("[data-custom-sleep-form]");
+      if (!form) return;
+      e.preventDefault();
+      const input = form.querySelector("input");
+      const mins = Math.floor(Number(input?.value || 0));
+      if (!Number.isFinite(mins) || mins < 1 || mins > 300) {
+        showToast("Enter minutes between 1 and 300");
+        return;
+      }
+      setSleepTimer(mins);
+      wState.settingsView = "root";
+      renderSettingsMenu();
+    });
+
+    let isScrubbing = false;
+    const scrubToClientX = (clientX) => {
+      const rect = dom.seekTrack.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      if (Number.isFinite(dom.video.duration) && dom.video.duration > 0) {
+        dom.video.currentTime = pct * dom.video.duration;
+      }
+      dom.seekPlayed.style.width = `${pct * 100}%`;
+      dom.seekThumb.style.left = `${pct * 100}%`;
+    };
+
+    dom.seekTrack.addEventListener("pointerdown", (e) => {
+      if (wState.isLocked) return;
+      isScrubbing = true;
+      dom.seekTrack.setPointerCapture?.(e.pointerId);
+      scrubToClientX(e.clientX);
+    });
+    dom.seekTrack.addEventListener("pointermove", (e) => {
+      if (isScrubbing) scrubToClientX(e.clientX);
+    });
+    const endScrub = () => {
+      isScrubbing = false;
+    };
+    dom.seekTrack.addEventListener("pointerup", endScrub);
+    dom.seekTrack.addEventListener("pointercancel", endScrub);
+
+    dom.video.addEventListener("play", () => {
+      updatePlayPauseIcon();
+      scheduleHideStageChrome();
+    });
+    dom.video.addEventListener("pause", () => {
+      updatePlayPauseIcon();
+      dom.playerStage.classList.remove("controls-hidden");
+    });
+    dom.video.addEventListener("ended", () => {
+      updatePlayPauseIcon();
+      if (wState.sleepMinutes === -1) setSleepTimer(0);
+    });
+    dom.video.addEventListener("timeupdate", () => {
+      const cur = dom.video.currentTime || 0;
+      const dur = Number.isFinite(dom.video.duration) && dom.video.duration > 0 ? dom.video.duration : 0;
+      dom.currentTimeLabel.textContent = formatSeconds(cur);
+      if (dur > 0) {
+        dom.durationLabel.textContent = formatSeconds(dur);
+        if (!isScrubbing) {
+          const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+          dom.seekPlayed.style.width = `${pct}%`;
+          dom.seekThumb.style.left = `${pct}%`;
+          dom.seekTrack.setAttribute("aria-valuenow", String(Math.round(pct)));
+        }
+      }
+      syncActiveSlideHighlight(cur);
+    });
+    dom.video.addEventListener("progress", () => {
+      const dur = dom.video.duration;
+      if (!Number.isFinite(dur) || dur <= 0 || dom.video.buffered.length === 0) return;
+      const end = dom.video.buffered.end(dom.video.buffered.length - 1);
+      dom.seekBuffered.style.width = `${Math.min(100, (end / dur) * 100)}%`;
+    });
+
+    dom.retryStreamBtn.addEventListener("click", () => startLecturePlayback(true));
+    dom.copyErrorUrlBtn.addEventListener("click", async () => {
+      const url = dom.copyErrorUrlBtn.dataset.url || "";
+      if (!url) return;
+      const ok = await copyTextToClipboard(url);
+      showToast(ok ? "Copied stream URL" : "Copy failed");
+    });
+
+    [dom.tabTimeline, dom.tabSlides, dom.tabAttachments].forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => setActiveTab(tabBtn.dataset.tab));
+    });
+
+    dom.closePanelBtn.addEventListener("click", () => {
+      dom.resourcePanel.classList.add("is-collapsed");
+      dom.panelRestoreBar.classList.add("is-visible");
+    });
+    dom.restorePanelBtn.addEventListener("click", () => {
+      dom.resourcePanel.classList.remove("is-collapsed");
+      dom.panelRestoreBar.classList.remove("is-visible");
+    });
+
+    dom.resourceBody.addEventListener("click", (e) => {
+      const seekBtn = e.target.closest("[data-seek-sec]");
+      if (seekBtn) {
+        seekVideoTo(Number(seekBtn.dataset.seekSec));
+        return;
+      }
+      const slideBtn = e.target.closest("[data-open-slide]");
+      if (slideBtn) {
+        openSlideLightbox(Number(slideBtn.dataset.openSlide));
+        return;
+      }
+      const dlBtn = e.target.closest("[data-download-att]");
+      if (dlBtn) {
+        const att = wState.attachments[Number(dlBtn.dataset.downloadAtt)];
+        if (att) downloadAttachmentPdf(att.url, att.title);
+      }
+    });
+
+    dom.lightboxCloseBtn.addEventListener("click", closeSlideLightbox);
+    dom.slideLightbox.addEventListener("click", (e) => {
+      if (e.target === dom.slideLightbox) closeSlideLightbox();
+    });
+    dom.lightboxPrevBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx - 1));
+    dom.lightboxNextBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx + 1));
+    dom.lightboxJumpBtn.addEventListener("click", () => {
+      const slide = wState.slides[wState.lightboxIdx];
+      if (slide && slide.seconds !== null) {
+        closeSlideLightbox();
+        seekVideoTo(slide.seconds);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (dom.slideLightbox.style.display === "flex") {
+        if (e.key === "Escape") closeSlideLightbox();
+        if (e.key === "ArrowLeft") openSlideLightbox(wState.lightboxIdx - 1);
+        if (e.key === "ArrowRight") openSlideLightbox(wState.lightboxIdx + 1);
+        return;
+      }
+      if (e.key === "Escape") {
+        closeSettingsMenu();
+        dom.moreMenuPopover.style.display = "none";
+        return;
+      }
+      if (wState.isLocked || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (dom.video.paused) dom.video.play().catch(() => {});
+        else dom.video.pause();
+      } else if (e.key === "ArrowLeft") {
+        dom.video.currentTime = Math.max(0, (dom.video.currentTime || 0) - 10);
+      } else if (e.key === "ArrowRight") {
+        dom.video.currentTime = (dom.video.currentTime || 0) + 10;
+      } else if (e.key.toLowerCase() === "m") {
+        dom.muteBtn.click();
+      } else if (e.key.toLowerCase() === "f") {
+        dom.fullscreenBtn.click();
+      }
+    });
+  }
+
+  (async () => {
+    bindWatchEvents();
+    ensureHlsLoaded();
+
+    const params = new URLSearchParams(window.location.search);
+    wState.batchId = (params.get("batchId") || "").trim();
+    wState.subjectId = (params.get("subjectId") || "").trim();
+    wState.lectureId = (params.get("lectureId") || params.get("scheduleId") || "").trim();
+    wState.title = (params.get("title") || "Lecture Video").trim();
+    wState.durationText = (params.get("duration") || "").trim();
+    wState.fallbackUrl = normalizeStreamUrl(params.get("fallbackUrl") || params.get("url") || "");
+    wState.returnHash = (params.get("returnHash") || "").trim();
+
+    setLectureTitle(wState.title);
+    if (wState.durationText) {
+      dom.durationLabel.textContent = wState.durationText;
+    }
+
+    if (wState.batchId && wState.subjectId) {
+      wState.hexSubjectId = await resolveSubjectHexId(wState.batchId, wState.subjectId);
+    } else {
+      wState.hexSubjectId = wState.subjectId;
+    }
+
+    startLecturePlayback(false);
+    fetchScheduleDetailsAndAttachments();
+    fetchLectureSlides();
+  })();
+}
+
+// Bootstrap either watch.html or index.html
+if (document.getElementById("watchVideo")) {
+  initWatchPage();
+} else {
+  initTheme();
+  const initialQuery = new URLSearchParams(window.location.search);
+  const directTestId = (initialQuery.get("test_id") || initialQuery.get("testId") || "").trim();
+  if (directTestId && !window.location.hash) {
+    const directTitle = (initialQuery.get("title") || "").trim();
+    const titleSuffix = directTitle ? `?title=${encodeURIComponent(directTitle)}` : "";
+    window.location.hash = `#/quiz/${encodeURIComponent(directTestId)}${titleSuffix}`;
+  }
+  window.addEventListener("hashchange", handleRoute);
+  handleRoute();
+}
+

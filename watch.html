@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <title>Watch Lecture — Learn Topper</title>
+    <meta name="description" content="Watch PW lectures with slides, timeline, notes, speed, quality, audio mode, and sleep timer." />
+    <link rel="icon" type="image/jpeg" href="https://learntopper.in/logo.jpg" />
+    <link rel="preconnect" href="https://apipw.cc.cd" crossorigin />
+    <link rel="preconnect" href="https://cdn.lrnt1.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body class="watch-page">
+    <main class="watch-shell">
+      <!-- Video Player Column -->
+      <section class="player-column" aria-label="Lecture Video Player">
+        <div id="playerStage" class="player-stage">
+          <video
+            id="watchVideo"
+            class="watch-video"
+            playsinline
+            controlsList="nodownload"
+            oncontextmenu="return false;"
+          ></video>
+
+          <!-- Top Bar Overlay -->
+          <div class="player-top-bar">
+            <div class="top-bar-left">
+              <button id="backBtn" class="stage-icon-btn" type="button" aria-label="Go back">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="19" y1="12" x2="5" y2="12"></line>
+                  <polyline points="12 19 5 12 12 5"></polyline>
+                </svg>
+              </button>
+              <h1 id="lectureTitle" class="lecture-top-title">Loading lecture...</h1>
+            </div>
+            <div class="top-bar-right">
+              <a
+                id="topDownloadBtn"
+                class="stage-icon-btn"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Download lecture"
+                aria-label="Download lecture"
+                style="display: none"
+              >
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3v12"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="5" y1="19" x2="19" y2="19"></line>
+                </svg>
+              </a>
+              <button id="moreMenuBtn" class="stage-icon-btn" type="button" aria-label="More options" title="More options">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+                  <circle cx="12" cy="5" r="2"></circle>
+                  <circle cx="12" cy="12" r="2"></circle>
+                  <circle cx="12" cy="19" r="2"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Top-right More Popover -->
+          <div id="moreMenuPopover" class="more-menu-popover" style="display: none">
+            <button id="copyStreamUrlBtn" class="more-menu-item" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy Stream URL</span>
+            </button>
+            <button id="toggleFitBtn" class="more-menu-item" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path>
+              </svg>
+              <span id="toggleFitLabel">Zoom to Fill</span>
+            </button>
+            <button id="reloadStreamBtn" class="more-menu-item" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
+              <span>Reload Stream</span>
+            </button>
+          </div>
+
+          <!-- Left Screen Lock Floating Button -->
+          <button
+            id="screenLockBtn"
+            class="screen-lock-btn"
+            type="button"
+            aria-label="Lock player controls"
+            title="Lock screen"
+          >
+            <svg id="lockIconSvg" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+            </svg>
+          </button>
+
+          <!-- Audio Mode Visual Cover -->
+          <div id="audioModeOverlay" class="audio-mode-overlay" style="display: none">
+            <div class="audio-mode-disc">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+              </svg>
+            </div>
+            <div id="audioModeTitle" class="audio-mode-title">Audio Mode Active</div>
+            <div class="audio-mode-sub">Video paused from display to save data while lecture audio plays</div>
+          </div>
+
+          <!-- Loading Spinner -->
+          <div id="stageLoading" class="stage-loading-overlay">
+            <div class="watch-spinner"></div>
+            <span id="stageLoadingText">Loading lecture stream...</span>
+          </div>
+
+          <!-- Error / API Response Overlay -->
+          <div id="stageError" class="stage-error-overlay" style="display: none">
+            <div class="stage-error-card">
+              <div class="stage-error-title">Unable to play lecture</div>
+              <div id="stageErrorMessage" class="stage-error-message"></div>
+              <div class="stage-error-actions">
+                <button id="retryStreamBtn" class="watch-btn watch-btn-primary" type="button">Retry</button>
+                <button id="copyErrorUrlBtn" class="watch-btn" type="button" style="display: none">Copy Stream URL</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Settings Popup Menu (Speed, Quality, Audio Mode, Sleep Timer) -->
+          <div id="settingsMenuBackdrop" class="settings-menu-backdrop" style="display: none">
+            <div id="settingsMenuCard" class="settings-menu-card" role="dialog" aria-label="Playback Settings"></div>
+          </div>
+
+          <!-- Bottom Seekbar & Timestamps -->
+          <div class="stage-bottom-seek">
+            <div class="time-row">
+              <span><span id="currentTimeLabel">0:00</span> / <span id="durationLabel">0:00</span></span>
+              <span id="sleepBadgeText" class="sleep-badge-text" style="display: none"></span>
+            </div>
+            <div id="seekTrack" class="seek-track" role="slider" aria-label="Seek timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+              <div class="seek-rail">
+                <div id="seekBuffered" class="seek-buffered"></div>
+                <div id="seekPlayed" class="seek-played"></div>
+              </div>
+              <div id="seekThumb" class="seek-thumb"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Transport Controls Bar (Exact Icon Row from Reference) -->
+        <div class="player-controls-bar" role="toolbar" aria-label="Player controls">
+          <button id="playPauseBtn" class="ctrl-btn" type="button" aria-label="Play or pause" title="Play / Pause">
+            <svg id="playPauseIcon" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="6 4 20 12 6 20 6 4"></polygon>
+            </svg>
+          </button>
+
+          <button id="rewindBtn" class="ctrl-btn" type="button" aria-label="Rewind 10 seconds" title="Rewind 10s">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5L7 2m0 0L4 5m3-3v4a7 7 0 1 0 7 7"></path>
+              <path d="M7.5 15.5V10.5l-1.5 1"></path>
+              <rect x="10.2" y="10.7" width="3.6" height="4.8" rx="1.6"></rect>
+            </svg>
+          </button>
+
+          <button id="forwardBtn" class="ctrl-btn" type="button" aria-label="Forward 10 seconds" title="Forward 10s">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 5l4-3m0 0l3 3m-3-3v4a7 7 0 1 1-7 7"></path>
+              <path d="M10.2 15.5V10.5l-1.5 1"></path>
+              <rect x="12.8" y="10.7" width="3.6" height="4.8" rx="1.6"></rect>
+            </svg>
+          </button>
+
+          <div class="volume-wrap">
+            <button id="muteBtn" class="ctrl-btn" type="button" aria-label="Mute or unmute" title="Mute / Unmute">
+              <svg id="volumeIcon" width="23" height="23" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+              </svg>
+            </button>
+            <input id="volumeSlider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
+          </div>
+
+          <button id="audioModeBtn" class="ctrl-btn" type="button" aria-label="Toggle audio mode" title="Audio Mode">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+            </svg>
+          </button>
+
+          <button id="settingsBtn" class="ctrl-btn" type="button" aria-label="Playback settings" title="Settings">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+
+          <button id="pipBtn" class="ctrl-btn" type="button" aria-label="Picture in Picture" title="Picture in Picture">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+              <rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor"></rect>
+            </svg>
+          </button>
+
+          <button id="fullscreenBtn" class="ctrl-btn" type="button" aria-label="Toggle fullscreen" title="Fullscreen">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div id="panelRestoreBar" class="panel-restore-bar">
+          <button id="restorePanelBtn" class="watch-btn" type="button">Show Timeline, Slides &amp; Attachments</button>
+        </div>
+      </section>
+
+      <!-- Resource Drawer / Side Panel (Timeline | Slides | Attachments) -->
+      <aside id="resourcePanel" class="resource-panel" aria-label="Lecture resources">
+        <div class="panel-header">
+          <h2 id="panelHeading" class="panel-heading">Attachments</h2>
+          <button id="closePanelBtn" class="panel-close-btn" type="button" aria-label="Hide panel">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="resource-tabs-wrap">
+          <div class="resource-tabs" role="tablist">
+            <button id="tabTimeline" class="resource-tab-btn" type="button" role="tab" aria-selected="false" data-tab="timeline">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                <polygon points="10 9 15 12 10 15 10 9" fill="currentColor"></polygon>
+              </svg>
+              <span>Timeline</span>
+            </button>
+            <button id="tabSlides" class="resource-tab-btn" type="button" role="tab" aria-selected="false" data-tab="slides">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="14" rx="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+              <span>Slides</span>
+            </button>
+            <button id="tabAttachments" class="resource-tab-btn active" type="button" role="tab" aria-selected="true" data-tab="attachments">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+              </svg>
+              <span>Attachments</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="resourceBody" class="resource-body">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Fullscreen Slide Lightbox -->
+    <div id="slideLightbox" class="lightbox-backdrop" style="display: none" role="dialog" aria-modal="true" aria-label="Slide viewer">
+      <div class="lightbox-top">
+        <span id="lightboxMeta" class="lightbox-meta">Slide 1</span>
+        <div class="lightbox-actions">
+          <button id="lightboxJumpBtn" class="watch-btn watch-btn-primary" type="button">Jump to Video</button>
+          <a id="lightboxDownloadBtn" class="watch-btn" href="#" target="_blank" rel="noopener noreferrer">Open Image</a>
+          <button id="lightboxCloseBtn" class="stage-icon-btn" type="button" aria-label="Close slide viewer">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <button id="lightboxPrevBtn" class="lightbox-nav-btn prev" type="button" aria-label="Previous slide">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </button>
+        <img id="lightboxImg" src="" alt="Lecture slide" referrerpolicy="no-referrer" />
+        <button id="lightboxNextBtn" class="lightbox-nav-btn next" type="button" aria-label="Next slide">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="watchToast" class="watch-toast" role="status" aria-live="polite"></div>
+
+    <script defer src="./script.js"></script>
+  </body>
+</html>
