@@ -3567,6 +3567,16 @@ body.quiz-mode .main-container {
   color: #94a3b8;
 }
 
+.dpp-marks-breakdown {
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  background: #0a0c12;
+  border: 1px solid #1d2130;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .dpp-quiz-toast {
   position: fixed;
   left: 50%;

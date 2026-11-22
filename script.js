@@ -1340,11 +1340,12 @@ function extractScheduleAttachments(data, fallbackTitle = "Class Notes") {
 
   const pushAttachment = (att, groupTitle, badgeLabel) => {
     if (!att) return;
-    const directUrl =
+    const rawUrl =
       att.url ||
       att.download_url ||
       att.fileUrl ||
       (att.key ? `${att.baseUrl || "https://static.pw.live/"}${att.key}` : "");
+    const directUrl = toDirectStaticPwUrl(rawUrl);
     if (!directUrl || seenUrls.has(directUrl)) return;
     seenUrls.add(directUrl);
     attachments.push({
@@ -1437,7 +1438,7 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
                       <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeAttrArg(att.title)}', '${encodeAttrArg(att.url)}')">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                       </button>
-                      <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(att.title)}', '${encodeAttrArg(att.url)}')">
+                      <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(att.title)}', '${encodeAttrArg(att.url)}', this)">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                       </button>
                     </div>
@@ -1698,11 +1699,12 @@ function renderContentsList(container) {
 
       for (const hw of item.homeworkIds || []) {
         for (const a of hw.attachmentIds || []) {
-          const directUrl =
+          const rawUrl =
             a.url ||
             a.download_url ||
             a.fileUrl ||
             (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+          const directUrl = toDirectStaticPwUrl(rawUrl);
           if (directUrl) {
             attachments.push({
               title: cleanNotesTitle(a.name, hw.topic || fallbackTitle),
@@ -1713,11 +1715,12 @@ function renderContentsList(container) {
       }
 
       for (const a of item.attachmentIds || []) {
-        const directUrl =
+        const rawUrl =
           a.url ||
           a.download_url ||
           a.fileUrl ||
           (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+        const directUrl = toDirectStaticPwUrl(rawUrl);
         if (directUrl) {
           attachments.push({
             title: cleanNotesTitle(a.name, fallbackTitle),
@@ -1727,7 +1730,7 @@ function renderContentsList(container) {
       }
 
       if (attachments.length === 0 && item.url && /^https?:\/\//i.test(item.url)) {
-        attachments.push({ title: fallbackTitle, url: item.url });
+        attachments.push({ title: fallbackTitle, url: toDirectStaticPwUrl(item.url) });
       }
 
       const displayTitle = attachments[0]?.title || fallbackTitle;
@@ -1747,7 +1750,7 @@ function renderContentsList(container) {
                   <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                   </button>
-                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}', this)">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   </button>
                 `
@@ -1775,33 +1778,73 @@ function renderContentsList(container) {
   `;
 }
 
+// Download a PDF directly into user's device storage (always stripping cors.testfile.eu.org)
+async function downloadPdfToDevice(rawUrl, title) {
+  const directUrl = toDirectStaticPwUrl(rawUrl);
+  const filename = cleanPdfFilename(title);
+  if (!directUrl) return false;
+
+  const fetchCandidates = [];
+  for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
+    fetchCandidates.push(buildStreamProxyUrl(directUrl, i));
+  }
+  fetchCandidates.push(directUrl);
+
+  for (const candidateUrl of fetchCandidates) {
+    try {
+      const res = await fetch(candidateUrl, { mode: "cors" });
+      if (!res.ok) continue;
+      const rawBlob = await res.blob();
+      if (!rawBlob || rawBlob.size === 0) continue;
+      const mimeType =
+        rawBlob.type && rawBlob.type !== "application/octet-stream"
+          ? rawBlob.type
+          : /\.pdf(\?|$)/i.test(directUrl)
+            ? "application/pdf"
+            : "application/octet-stream";
+      const fileBlob = rawBlob.type === mimeType ? rawBlob : new Blob([rawBlob], { type: mimeType });
+      const objectUrl = URL.createObjectURL(fileBlob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      return true;
+    } catch {
+      // Try next proxy/direct candidate
+    }
+  }
+
+  // Final fallback: direct static.pw.live URL (never cors.testfile.eu.org)
+  const a = document.createElement("a");
+  a.href = directUrl;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return false;
+}
+
 // Direct Download from Card icon
-window.downloadDirectPdf = async function (encodedTitle, encodedUrl) {
+window.downloadDirectPdf = async function (encodedTitle, encodedUrl, triggerBtn = null) {
   const title = safeDecodeURIComponent(encodedTitle);
   const url = safeDecodeURIComponent(encodedUrl);
-  const filename = cleanPdfFilename(title);
-
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.style.opacity = "0.55";
+  }
   try {
-    const res = await fetch(url, { mode: "cors" });
-    if (!res.ok) throw new Error("Fetch failed");
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
-  } catch {
-    const a = document.createElement("a");
-    a.href = url;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    await downloadPdfToDevice(url, title);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.style.opacity = "";
+    }
   }
 };
 
@@ -3405,7 +3448,7 @@ if (el.videoModal) {
 // PDF Dialog Logic
 window.openPdfDialog = function (encodedTitle, encodedUrl) {
   const title = safeDecodeURIComponent(encodedTitle);
-  const url = safeDecodeURIComponent(encodedUrl);
+  const url = toDirectStaticPwUrl(safeDecodeURIComponent(encodedUrl));
   const filename = cleanPdfFilename(title);
 
   state.activePdf = { title, url, filename };
@@ -3428,10 +3471,13 @@ if (el.closePdfBtn) {
 
 function toDirectStaticPwUrl(url) {
   if (!url) return "";
-  return String(url).replace(
-    /^https?:\/\/cors\.testfile\.eu\.org\/static\.pw\.live/i,
-    "https://static.pw.live",
+  let cleaned = String(url).trim();
+  cleaned = cleaned.replace(/^https?:\/\/cors\.testfile\.eu\.org\/(https?:\/\/)/i, "$1");
+  cleaned = cleaned.replace(
+    /^https?:\/\/cors\.testfile\.eu\.org\/([a-z0-9.-]+\.[a-z]{2,}\/)/i,
+    "https://$1",
   );
+  return cleaned;
 }
 
 if (el.seePdfBtn) {
@@ -3446,32 +3492,13 @@ if (el.seePdfBtn) {
 if (el.downloadPdfBtn) {
   el.downloadPdfBtn.addEventListener("click", async () => {
     if (!state.activePdf?.url) return;
-    const { url, filename } = state.activePdf;
+    const { url, title } = state.activePdf;
 
     el.downloadBtnLabel.textContent = "Saving...";
     el.downloadPdfBtn.disabled = true;
 
     try {
-      const res = await fetch(url, { mode: "cors" });
-      if (!res.ok) throw new Error("Fetch failed");
-      const blob = await res.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
-    } catch {
-      const a = document.createElement("a");
-      a.href = url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      await downloadPdfToDevice(url, title);
     } finally {
       el.downloadBtnLabel.textContent = "Download";
       el.downloadPdfBtn.disabled = false;
@@ -3623,6 +3650,23 @@ function normalizeDppDifficulty(raw) {
   return "";
 }
 
+function parseFiniteMark(val, fallback) {
+  if (val === null || val === undefined || val === "") return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function roundDppNumber(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+function formatDppPercent(numerator, denominator) {
+  if (!denominator || denominator <= 0) return "0%";
+  const pct = (numerator / denominator) * 100;
+  const rounded = Math.round(pct * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
+}
+
 function normalizeDppQuizQuestions(payload) {
   const root = payload?.data || payload || {};
   const rawQuestions = [];
@@ -3631,7 +3675,12 @@ function normalizeDppQuizQuestions(payload) {
     for (const sec of root.sections) {
       if (Array.isArray(sec?.questions)) {
         for (const q of sec.questions) {
-          rawQuestions.push({ ...q, _sectionName: sec.name || "" });
+          rawQuestions.push({
+            ...q,
+            _sectionName: sec.name || "",
+            _sectionPositiveMarks: sec.positiveMarks,
+            _sectionNegativeMarks: sec.negativeMarks,
+          });
         }
       }
     }
@@ -3643,11 +3692,14 @@ function normalizeDppQuizQuestions(payload) {
 
   return rawQuestions.map((q, idx) => {
     const qId = String(q._id || q.id || `q_${idx + 1}`);
+    const rawOptions = Array.isArray(q.options) ? q.options : [];
     const rawType = String(q.type || "Single").trim();
     const lowerType = rawType.toLowerCase();
     const kind = lowerType.includes("multi")
       ? "multiple"
-      : lowerType.includes("num") || lowerType.includes("int")
+      : lowerType.includes("num") ||
+          lowerType.includes("int") ||
+          (rawOptions.length === 0 && (q.correctText !== undefined || q.correctAnswer !== undefined))
         ? "numeric"
         : "single";
 
@@ -3660,7 +3712,6 @@ function normalizeDppQuizQuestions(payload) {
       "";
 
     const text = cleanQuizHtmlText(q.texts?.en || q.text || q.texts?.hi || "");
-    const rawOptions = Array.isArray(q.options) ? q.options : [];
     const options = rawOptions.map((opt, oIdx) => {
       const optId = String(opt._id || opt.id || `opt_${oIdx + 1}`);
       const optText =
@@ -3681,15 +3732,51 @@ function normalizeDppQuizQuestions(payload) {
       };
     });
 
+    const extractSolVal = (s) => {
+      if (s === null || s === undefined) return "";
+      if (typeof s === "object") {
+        return String(s._id || s.id || s.optionId || s.value || s.text || "").trim();
+      }
+      return String(s).trim();
+    };
+
     let correctIds = [];
     if (Array.isArray(q.solutions) && q.solutions.length > 0) {
-      correctIds = q.solutions.map((s) => String(s).trim()).filter(Boolean);
+      correctIds = q.solutions.map(extractSolVal).filter(Boolean);
     } else if (q.solution !== undefined && q.solution !== null && q.solution !== "") {
-      correctIds = [String(q.solution).trim()];
+      correctIds = [extractSolVal(q.solution)].filter(Boolean);
+    }
+
+    if (kind === "numeric") {
+      const numericCandidates = [q.correctText, q.correctAnswer, q.solutionText]
+        .map((v) => (v !== null && v !== undefined ? String(v).trim() : ""))
+        .filter(Boolean);
+      for (const cand of numericCandidates) {
+        if (!correctIds.includes(cand)) correctIds.push(cand);
+      }
     } else {
-      correctIds = rawOptions
-        .filter((o) => o && (o.isCorrect === true || o.is_correct === true))
-        .map((o) => String(o._id || o.id));
+      if (correctIds.length === 0) {
+        correctIds = rawOptions
+          .filter((o) => o && (o.isCorrect === true || o.is_correct === true))
+          .map((o) => String(o._id || o.id));
+      }
+      // If solutions used option labels ("A"/"B" or "1"/"2") instead of option _id, map them to option.id
+      if (correctIds.length > 0 && options.length > 0) {
+        const optIdSet = new Set(options.map((o) => o.id));
+        const hasDirectMatch = correctIds.some((cid) => optIdSet.has(cid));
+        if (!hasDirectMatch) {
+          const mapped = correctIds
+            .map((cid) => {
+              const lower = cid.toLowerCase();
+              const byLabel = options.find(
+                (o) => o.label.toLowerCase() === lower || String(o.index) === lower,
+              );
+              return byLabel ? byLabel.id : cid;
+            })
+            .filter(Boolean);
+          correctIds = mapped;
+        }
+      }
     }
 
     const solDescs = Array.isArray(q.solutionDescription)
@@ -3731,14 +3818,19 @@ function normalizeDppQuizQuestions(payload) {
       }
     }
 
+    const sectionPos = parseFiniteMark(q._sectionPositiveMarks, 4);
+    const sectionNeg = parseFiniteMark(q._sectionNegativeMarks, 0);
+    const positiveMarks = parseFiniteMark(q.positiveMarks, sectionPos);
+    const negativeMarks = Math.abs(parseFiniteMark(q.negativeMarks, sectionNeg));
+
     return {
       id: qId,
       order: Number(q.displayOrder || q.questionNumber || idx + 1),
       kind,
       rawType,
       difficulty: normalizeDppDifficulty(q.difficultyLevel ?? q.difficulty ?? q.level),
-      positiveMarks: Number.isFinite(Number(q.positiveMarks)) ? Number(q.positiveMarks) : 4,
-      negativeMarks: Number.isFinite(Number(q.negativeMarks)) ? Number(q.negativeMarks) : 0,
+      positiveMarks,
+      negativeMarks,
       imageUrl,
       text,
       options,
@@ -3838,12 +3930,12 @@ function evaluateDppQuestion(q) {
   const ans = dppQuizState.answers[q.id];
   if (q.kind === "numeric") {
     const userVal = String(ans).trim();
-    const userNum = Number(userVal);
+    const userNum = parseFloat(userVal);
     const matched = q.correctIds.some((c) => {
       const cTrim = String(c).trim();
       if (cTrim.toLowerCase() === userVal.toLowerCase()) return true;
-      const cNum = Number(cTrim);
-      return Number.isFinite(userNum) && Number.isFinite(cNum) && Math.abs(userNum - cNum) < 1e-6;
+      const cNum = parseFloat(cTrim);
+      return Number.isFinite(userNum) && Number.isFinite(cNum) && Math.abs(userNum - cNum) < 0.01;
     });
     return {
       status: matched ? "correct" : "wrong",
@@ -3851,8 +3943,8 @@ function evaluateDppQuestion(q) {
     };
   }
 
-  const picked = Array.isArray(ans) ? [...ans].sort() : [];
-  const expected = [...q.correctIds].sort();
+  const picked = Array.isArray(ans) ? [...new Set(ans)].sort() : [];
+  const expected = [...new Set(q.correctIds)].sort();
   const isCorrect =
     expected.length > 0 &&
     picked.length === expected.length &&
@@ -3869,22 +3961,44 @@ function computeDppSummary() {
   let wrong = 0;
   let skipped = 0;
   let bookmarked = 0;
+  let positiveTotal = 0;
+  let negativeTotal = 0;
   let score = 0;
   let maxScore = 0;
+  let hasNegativeScheme = false;
 
   for (const q of dppQuizState.questions) {
     maxScore += q.positiveMarks;
+    if (q.negativeMarks > 0) hasNegativeScheme = true;
     if (dppQuizState.bookmarks[q.id]) bookmarked += 1;
     const res = evaluateDppQuestion(q);
-    if (res.status === "correct") correct += 1;
-    else if (res.status === "wrong") wrong += 1;
-    else skipped += 1;
+    if (res.status === "correct") {
+      correct += 1;
+      positiveTotal += res.marks;
+    } else if (res.status === "wrong") {
+      wrong += 1;
+      negativeTotal += Math.abs(res.marks);
+    } else {
+      skipped += 1;
+    }
     score += res.marks;
   }
 
   const attempted = correct + wrong;
-  const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
-  return { correct, wrong, skipped, attempted, bookmarked, score, maxScore, accuracy };
+  const accuracyLabel = formatDppPercent(correct, attempted);
+  return {
+    correct,
+    wrong,
+    skipped,
+    attempted,
+    bookmarked,
+    positiveTotal: roundDppNumber(positiveTotal),
+    negativeTotal: roundDppNumber(negativeTotal),
+    score: roundDppNumber(score),
+    maxScore: roundDppNumber(maxScore),
+    hasNegativeScheme,
+    accuracyLabel,
+  };
 }
 
 function showDppToast(msg) {
@@ -3996,26 +4110,33 @@ function renderDppQuizShell() {
 
   if (isSummary) {
     const sum = computeDppSummary();
+    const samplePos = dppQuizState.questions[0]?.positiveMarks ?? 4;
+    const sampleNeg = dppQuizState.questions[0]?.negativeMarks ?? 0;
+    const schemeNote = sum.hasNegativeScheme
+      ? `Earned +${sum.positiveTotal} · Negative -${sum.negativeTotal} · Scheme: +${samplePos} / -${sampleNeg}`
+      : `Earned +${sum.positiveTotal} · No negative marking (+${samplePos} / 0)`;
+
     mainBodyHtml = `
       <main class="dpp-quiz-main" style="padding-bottom:2.5rem;">
         <div class="dpp-result-hero">
           <div class="dpp-quiz-title-caption">${escapeHtml(dppQuizState.title || "DPP Quiz Summary")}</div>
           <div class="dpp-result-score-row">
             <div class="dpp-result-score-big">${sum.score} <span>/ ${sum.maxScore} Marks</span></div>
-            <div class="dpp-q-marks">Accuracy: <strong style="color:#fff;">${sum.accuracy}%</strong> · Time: <strong style="color:#fff;">${formatDppClock(dppQuizState.elapsedSec)}</strong></div>
+            <div class="dpp-q-marks">Accuracy: <strong style="color:#fff;">${sum.accuracyLabel}</strong> (${sum.correct}/${sum.attempted}) · Time: <strong style="color:#fff;">${formatDppClock(dppQuizState.elapsedSec)}</strong></div>
           </div>
+          <div class="dpp-marks-breakdown">${escapeHtml(schemeNote)}</div>
           <div class="dpp-summary-stats">
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#4ade80;">${sum.correct}</span>
-              <span class="dpp-stat-label">Correct</span>
+              <span class="dpp-stat-label">Correct (+${sum.positiveTotal})</span>
             </div>
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#f87171;">${sum.wrong}</span>
-              <span class="dpp-stat-label">Incorrect</span>
+              <span class="dpp-stat-label">Incorrect (${sum.negativeTotal > 0 ? `-${sum.negativeTotal}` : "0"})</span>
             </div>
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#cbd5e1;">${sum.skipped}</span>
-              <span class="dpp-stat-label">Skipped</span>
+              <span class="dpp-stat-label">Skipped (0)</span>
             </div>
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#fbbf24;">${sum.bookmarked}</span>
@@ -5476,22 +5597,24 @@ function initWatchPage() {
         const groupLabel = /dpp/i.test(hw.note || hw.topic || "") ? "DPP" : "NOTES";
         const subtitle = hw.note || (groupLabel === "DPP" ? "Daily Practice Problems" : "Class Notes");
         for (const a of hw.attachmentIds || []) {
-          const directUrl =
+          const rawUrl =
             a.url ||
             a.download_url ||
             a.fileUrl ||
             (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+          const directUrl = toDirectStaticPwUrl(rawUrl);
           const name = (a.name || hw.topic || "Class Notes").replace(/\.pdf$/i, "");
           pushAtt(name, directUrl, groupLabel, subtitle);
         }
       }
 
       for (const a of data.attachmentIds || []) {
-        const directUrl =
+        const rawUrl =
           a.url ||
           a.download_url ||
           a.fileUrl ||
           (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
+        const directUrl = toDirectStaticPwUrl(rawUrl);
         const name = (a.name || data.topic || "Class Notes").replace(/\.pdf$/i, "");
         pushAtt(name, directUrl, "NOTES", "Class Notes");
       }
@@ -5836,30 +5959,9 @@ function initWatchPage() {
   }
 
   async function downloadAttachmentPdf(url, title) {
-    const filename = cleanPdfFilename(title);
     showToast("Downloading PDF...");
-    try {
-      const res = await fetch(url, { mode: "cors" });
-      if (!res.ok) throw new Error("CORS blocked");
-      const blob = await res.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 2500);
-    } catch {
-      const a = document.createElement("a");
-      a.href = toDirectStaticPwUrl(url);
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    }
+    const saved = await downloadPdfToDevice(url, title);
+    if (saved) showToast("PDF saved to device");
   }
 
   function renderAttachmentsTab() {
