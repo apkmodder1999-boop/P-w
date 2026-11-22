@@ -3939,7 +3939,7 @@ function evaluateDppQuestion(q) {
     });
     return {
       status: matched ? "correct" : "wrong",
-      marks: matched ? q.positiveMarks : -Math.abs(q.negativeMarks),
+      marks: matched ? q.positiveMarks : 0,
     };
   }
 
@@ -3952,7 +3952,7 @@ function evaluateDppQuestion(q) {
 
   return {
     status: isCorrect ? "correct" : "wrong",
-    marks: isCorrect ? q.positiveMarks : -Math.abs(q.negativeMarks),
+    marks: isCorrect ? q.positiveMarks : 0,
   };
 }
 
@@ -3961,27 +3961,21 @@ function computeDppSummary() {
   let wrong = 0;
   let skipped = 0;
   let bookmarked = 0;
-  let positiveTotal = 0;
-  let negativeTotal = 0;
   let score = 0;
   let maxScore = 0;
-  let hasNegativeScheme = false;
 
   for (const q of dppQuizState.questions) {
     maxScore += q.positiveMarks;
-    if (q.negativeMarks > 0) hasNegativeScheme = true;
     if (dppQuizState.bookmarks[q.id]) bookmarked += 1;
     const res = evaluateDppQuestion(q);
     if (res.status === "correct") {
       correct += 1;
-      positiveTotal += res.marks;
+      score += res.marks;
     } else if (res.status === "wrong") {
       wrong += 1;
-      negativeTotal += Math.abs(res.marks);
     } else {
       skipped += 1;
     }
-    score += res.marks;
   }
 
   const attempted = correct + wrong;
@@ -3992,11 +3986,8 @@ function computeDppSummary() {
     skipped,
     attempted,
     bookmarked,
-    positiveTotal: roundDppNumber(positiveTotal),
-    negativeTotal: roundDppNumber(negativeTotal),
     score: roundDppNumber(score),
     maxScore: roundDppNumber(maxScore),
-    hasNegativeScheme,
     accuracyLabel,
   };
 }
@@ -4111,10 +4102,7 @@ function renderDppQuizShell() {
   if (isSummary) {
     const sum = computeDppSummary();
     const samplePos = dppQuizState.questions[0]?.positiveMarks ?? 4;
-    const sampleNeg = dppQuizState.questions[0]?.negativeMarks ?? 0;
-    const schemeNote = sum.hasNegativeScheme
-      ? `Earned +${sum.positiveTotal} · Negative -${sum.negativeTotal} · Scheme: +${samplePos} / -${sampleNeg}`
-      : `Earned +${sum.positiveTotal} · No negative marking (+${samplePos} / 0)`;
+    const schemeNote = `${sum.correct} Correct × +${samplePos} = ${sum.score} Marks · No negative marking`;
 
     mainBodyHtml = `
       <main class="dpp-quiz-main" style="padding-bottom:2.5rem;">
@@ -4128,11 +4116,11 @@ function renderDppQuizShell() {
           <div class="dpp-summary-stats">
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#4ade80;">${sum.correct}</span>
-              <span class="dpp-stat-label">Correct (+${sum.positiveTotal})</span>
+              <span class="dpp-stat-label">Correct (+${sum.score})</span>
             </div>
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#f87171;">${sum.wrong}</span>
-              <span class="dpp-stat-label">Incorrect (${sum.negativeTotal > 0 ? `-${sum.negativeTotal}` : "0"})</span>
+              <span class="dpp-stat-label">Incorrect (0)</span>
             </div>
             <div class="dpp-stat-box">
               <span class="dpp-stat-val" style="color:#cbd5e1;">${sum.skipped}</span>
@@ -4179,7 +4167,7 @@ function renderDppQuizShell() {
   } else if (q) {
     const isBookmarked = Boolean(dppQuizState.bookmarks[q.id]);
     const diffLabel = q.difficulty ? q.difficulty.toUpperCase() : "";
-    const marksText = `+${q.positiveMarks} / -${Math.abs(q.negativeMarks)}`;
+    const marksText = `+${q.positiveMarks} / 0`;
     const userAns = dppQuizState.answers[q.id];
     const pickedArr = Array.isArray(userAns) ? userAns : [];
 
