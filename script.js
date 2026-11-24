@@ -25,6 +25,9 @@ const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt4.workers.dev",
 ];
 const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
+// Temporary external player redirection (set to false to restore built-in watch.html player)
+const EXTERNAL_PLAYER_ENABLED = true;
+const EXTERNAL_PLAYER_BASE = "https://pwplayer.ai.studio/";
 const BATCH_PAGE_SIZE = 48;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
 const PREFERRED_QUALITY_KEY = "pw_preferred_quality";
@@ -170,6 +173,8 @@ const state = {
   bunnyWorkerIndex: 0,
   bunnyWorkerCooldownUntil: [0, 0, 0, 0, 0],
   subjectSlugToId: {},
+  subjectIdToSlug: {},
+  topicMetaCache: {},
   qualityMode: { type: "single" },
   // Pagination & Content State
   contentPagination: {
@@ -1059,10 +1064,7 @@ async function renderSubjectsView(batchId) {
     }
 
     subjects.forEach((s) => {
-      const hexId = s._id || s.id || "";
-      if (s.slug && /^[a-f0-9]{24}$/i.test(hexId)) {
-        state.subjectSlugToId[`${batchId}::${s.slug}`] = hexId;
-      }
+      cacheSubjectMeta(batchId, s);
     });
 
     el.contentView.innerHTML = `
@@ -1163,6 +1165,12 @@ async function renderTopicsView(batchId, subjectId) {
       return;
     }
 
+    const mappedSubjectHex = state.subjectSlugToId[`${batchId}::${cleanSubjectId}`] || "";
+    const subjectCacheKeys = [cleanSubjectId, mappedSubjectHex].filter(Boolean);
+    topics.forEach((t) => {
+      cacheTopicMeta(batchId, subjectCacheKeys, t);
+    });
+
     el.contentView.innerHTML = `
       <div class="page-header">
         <h1 class="page-title">Chapters</h1>
@@ -1252,9 +1260,13 @@ async function renderTopicContentView(batchId, subjectId, rawTopicId) {
     loading: false,
   };
 
-  // Pre-warm hls.js and subject hex ID while chapter contents load
-  ensureHlsLoaded();
-  resolveSubjectHexId(batchId, decodeURIComponent(subjectId || "")).catch(() => {});
+  // Pre-warm subject & topic metadata (and hls.js when built-in player is active)
+  const cleanSubjectId = safeDecodeURIComponent(subjectId || "");
+  if (!EXTERNAL_PLAYER_ENABLED) {
+    ensureHlsLoaded();
+  }
+  resolveSubjectMeta(batchId, cleanSubjectId).catch(() => {});
+  resolveTopicMeta(batchId, cleanSubjectId, topicId).catch(() => {});
 
   await fetchAndRenderContentPage(1);
 }
@@ -1398,8 +1410,14 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
 
   try {
     const cleanSubjectId = decodeURIComponent(subjectId);
-    ensureHlsLoaded();
-    resolveSubjectHexId(batchId, cleanSubjectId).catch(() => {});
+    const cleanTopicId = safeDecodeURIComponent(topicId || "");
+    if (!EXTERNAL_PLAYER_ENABLED) {
+      ensureHlsLoaded();
+    }
+    resolveSubjectMeta(batchId, cleanSubjectId).catch(() => {});
+    if (cleanTopicId) {
+      resolveTopicMeta(batchId, cleanSubjectId, cleanTopicId).catch(() => {});
+    }
     const res = await apiGetCached(
       `/v1/batches/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/schedule/${encodeURIComponent(scheduleId)}/schedule-details`,
     );
@@ -1498,7 +1516,7 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
             type="button"
             onpointerdown="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(cleanSubjectId)}')"
             onmouseenter="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(cleanSubjectId)}')"
-            onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(cleanSubjectId)}')"
+            onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(data._id || scheduleId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(cleanSubjectId)}', '${encodeAttrArg(safeDecodeURIComponent(topicId || (Array.isArray(data.tags) ? (typeof data.tags[0] === "string" ? data.tags[0] : data.tags[0]?._id || data.tags[0]?.name || "") : "")))}')"
           >
             ▶ Watch Lecture
           </button>
@@ -1562,7 +1580,7 @@ function renderContentsList(container) {
                 type="button"
                 onpointerdown="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
                 onmouseenter="prefetchLectureStream('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
-                onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}')"
+                onclick="playVideoDirect('${encodeAttrArg(batchId)}', '${encodeAttrArg(lectureId)}', '${encodeAttrArg(title)}', '${encodeAttrArg(videoDetailsId)}', '${encodeAttrArg(duration)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(safeDecodeURIComponent(subjectId || ""))}', '${encodeAttrArg(topicId)}')"
               >
                 ▶ Play
               </button>
@@ -2135,17 +2153,75 @@ function buildPlaybackSteps(sources) {
   return steps;
 }
 
-async function resolveSubjectHexId(batchId, subjectId) {
-  const clean = String(subjectId || "").trim();
-  if (!clean) return "";
-  if (/^[a-f0-9]{24}$/i.test(clean)) return clean;
+function isMongoObjectId(val) {
+  return /^[a-f0-9]{24}$/i.test(String(val || "").trim());
+}
 
-  const cacheKey = `${batchId}::${clean}`;
-  if (state.subjectSlugToId[cacheKey]) {
-    return state.subjectSlugToId[cacheKey];
+function cacheSubjectMeta(batchId, subjectObj) {
+  if (!batchId || !subjectObj) return;
+  const hexId = String(subjectObj._id || subjectObj.id || "").trim();
+  const slug = String(subjectObj.slug || "").trim();
+  if (slug && isMongoObjectId(hexId)) {
+    state.subjectSlugToId[`${batchId}::${slug}`] = hexId;
+    state.subjectIdToSlug[`${batchId}::${hexId}`] = slug;
+  }
+}
+
+function cacheTopicMeta(batchId, subjectKeys, topicObj) {
+  if (!batchId || !topicObj) return;
+  const hexId = String(topicObj._id || topicObj.id || "").trim();
+  const slug = String(topicObj.slug || "").trim();
+  const name = String(topicObj.name || "").trim();
+  const meta = { id: hexId, slug, name };
+  const keys = Array.isArray(subjectKeys) ? subjectKeys : [subjectKeys];
+  const normalizedSubKeys = [...new Set(keys.map((k) => String(k || "").trim()).filter(Boolean))];
+  if (normalizedSubKeys.length === 0) normalizedSubKeys.push("*");
+
+  for (const subKey of normalizedSubKeys) {
+    if (slug) state.topicMetaCache[`${batchId}::${subKey}::${slug}`] = meta;
+    if (hexId) state.topicMetaCache[`${batchId}::${subKey}::${hexId}`] = meta;
+    if (name) state.topicMetaCache[`${batchId}::${subKey}::name::${name.toLowerCase()}`] = meta;
+  }
+}
+
+function lookupCachedTopicMeta(batchId, subjectKeys, topicRef, fallbackId = "", fallbackName = "") {
+  const keys = [...new Set((Array.isArray(subjectKeys) ? subjectKeys : [subjectKeys]).filter(Boolean))];
+  const ref = String(topicRef || "").trim();
+  const fbId = String(fallbackId || "").trim();
+  const fbName = String(fallbackName || "").trim();
+
+  for (const subKey of keys) {
+    if (ref && state.topicMetaCache[`${batchId}::${subKey}::${ref}`]) {
+      return state.topicMetaCache[`${batchId}::${subKey}::${ref}`];
+    }
+    if (fbId && state.topicMetaCache[`${batchId}::${subKey}::${fbId}`]) {
+      return state.topicMetaCache[`${batchId}::${subKey}::${fbId}`];
+    }
+    if (ref && state.topicMetaCache[`${batchId}::${subKey}::name::${ref.toLowerCase()}`]) {
+      return state.topicMetaCache[`${batchId}::${subKey}::name::${ref.toLowerCase()}`];
+    }
+    if (fbName && state.topicMetaCache[`${batchId}::${subKey}::name::${fbName.toLowerCase()}`]) {
+      return state.topicMetaCache[`${batchId}::${subKey}::name::${fbName.toLowerCase()}`];
+    }
+  }
+  return null;
+}
+
+async function resolveSubjectMeta(batchId, subjectId) {
+  const clean = String(subjectId || "").trim();
+  if (!clean) return { id: "", slug: "" };
+
+  const isHex = isMongoObjectId(clean);
+  if (isHex && state.subjectIdToSlug[`${batchId}::${clean}`]) {
+    return { id: clean, slug: state.subjectIdToSlug[`${batchId}::${clean}`] };
+  }
+  if (!isHex && state.subjectSlugToId[`${batchId}::${clean}`]) {
+    return { id: state.subjectSlugToId[`${batchId}::${clean}`], slug: clean };
   }
 
-  if (!batchId) return clean;
+  if (!batchId) {
+    return { id: isHex ? clean : "", slug: isHex ? "" : clean };
+  }
 
   let subjects = [];
   try {
@@ -2168,14 +2244,128 @@ async function resolveSubjectHexId(batchId, subjectId) {
     }
   }
 
-  subjects.forEach((s) => {
-    const hexId = s._id || s.id || "";
-    if (s.slug && /^[a-f0-9]{24}$/i.test(hexId)) {
-      state.subjectSlugToId[`${batchId}::${s.slug}`] = hexId;
-    }
-  });
+  subjects.forEach((s) => cacheSubjectMeta(batchId, s));
 
-  return state.subjectSlugToId[cacheKey] || clean;
+  if (isHex) {
+    return { id: clean, slug: state.subjectIdToSlug[`${batchId}::${clean}`] || "" };
+  }
+  return { id: state.subjectSlugToId[`${batchId}::${clean}`] || clean, slug: clean };
+}
+
+async function resolveSubjectHexId(batchId, subjectId) {
+  const clean = String(subjectId || "").trim();
+  if (!clean) return "";
+  if (isMongoObjectId(clean)) return clean;
+  const meta = await resolveSubjectMeta(batchId, clean);
+  return meta.id || clean;
+}
+
+async function resolveTopicMeta(
+  batchId,
+  subjectRef,
+  topicRef = "",
+  fallbackTopicId = "",
+  fallbackTopicName = "",
+) {
+  const cleanSub = String(subjectRef || "").trim();
+  const cleanTopic = String(topicRef || "").trim();
+  const fbId = isMongoObjectId(fallbackTopicId) ? String(fallbackTopicId).trim() : "";
+  const fbName = String(fallbackTopicName || "").trim();
+
+  if (!batchId || !cleanSub) {
+    return {
+      id: fbId || (isMongoObjectId(cleanTopic) ? cleanTopic : ""),
+      slug: !isMongoObjectId(cleanTopic) ? cleanTopic : "",
+    };
+  }
+
+  const mappedSubId = state.subjectSlugToId[`${batchId}::${cleanSub}`] || "";
+  const mappedSubSlug = state.subjectIdToSlug[`${batchId}::${cleanSub}`] || "";
+  const subKeys = [cleanSub, mappedSubId, mappedSubSlug].filter(Boolean);
+
+  const cached = lookupCachedTopicMeta(batchId, subKeys, cleanTopic, fbId, fbName);
+  if (cached && cached.id && cached.slug) {
+    return { id: cached.id, slug: cached.slug };
+  }
+
+  // If we already have both a 24-char hex ID and a slug from the inputs, no API call needed
+  if (fbId && cleanTopic && !isMongoObjectId(cleanTopic) && cleanTopic.includes("-")) {
+    return { id: fbId, slug: cleanTopic };
+  }
+
+  const apiSub = mappedSubSlug || cleanSub;
+  try {
+    let firstRes;
+    try {
+      firstRes = await apiGetCached(
+        `/v2/batches/${batchId}/subject/${encodeURIComponent(apiSub)}/topics?page=1`,
+      );
+    } catch {
+      firstRes = await apiGetCached(
+        `/v1/${batchId}/subject/${encodeURIComponent(apiSub)}/topics?page=1`,
+      );
+    }
+
+    const firstTopics = Array.isArray(firstRes?.data) ? firstRes.data : [];
+    firstTopics.forEach((t) => cacheTopicMeta(batchId, subKeys, t));
+
+    let found = lookupCachedTopicMeta(batchId, subKeys, cleanTopic, fbId, fbName);
+    if (!found) {
+      const totalCount = firstRes?.paginate?.totalCount || 0;
+      const limit = firstRes?.paginate?.limit || 20;
+      if (totalCount > firstTopics.length && limit > 0) {
+        const totalPages = Math.ceil(totalCount / limit);
+        for (let p = 2; p <= totalPages; p++) {
+          const pRes = await apiGetCached(
+            `/v2/batches/${batchId}/subject/${encodeURIComponent(apiSub)}/topics?page=${p}`,
+          ).catch(() => null);
+          if (Array.isArray(pRes?.data)) {
+            pRes.data.forEach((t) => cacheTopicMeta(batchId, subKeys, t));
+            found = lookupCachedTopicMeta(batchId, subKeys, cleanTopic, fbId, fbName);
+            if (found) break;
+          }
+        }
+      }
+    }
+
+    if (found) {
+      return {
+        id: found.id || fbId || (isMongoObjectId(cleanTopic) ? cleanTopic : ""),
+        slug: found.slug || (!isMongoObjectId(cleanTopic) ? cleanTopic : ""),
+      };
+    }
+  } catch {
+    // Fallback to whatever identifiers we already have
+  }
+
+  return {
+    id: fbId || (isMongoObjectId(cleanTopic) ? cleanTopic : ""),
+    slug: !isMongoObjectId(cleanTopic) ? cleanTopic : "",
+  };
+}
+
+function encodeExternalParam(value) {
+  return encodeURIComponent(String(value ?? "")).replace(/'/g, "%27");
+}
+
+function buildExternalPlayerUrl({
+  bid = "",
+  sid = "",
+  vid = "",
+  tid = "",
+  subjectSlug = "",
+  topicSlug = "",
+  title = "",
+}) {
+  const parts = [];
+  if (bid) parts.push(`bid=${encodeExternalParam(bid)}`);
+  if (sid) parts.push(`sid=${encodeExternalParam(sid)}`);
+  if (vid) parts.push(`vid=${encodeExternalParam(vid)}`);
+  if (tid) parts.push(`tid=${encodeExternalParam(tid)}`);
+  if (subjectSlug) parts.push(`subject_slug=${encodeExternalParam(subjectSlug)}`);
+  if (topicSlug) parts.push(`topic_slug=${encodeExternalParam(topicSlug)}`);
+  if (title) parts.push(`title=${encodeExternalParam(title)}`);
+  return `${EXTERNAL_PLAYER_BASE}?${parts.join("&")}`;
 }
 
 async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 25000) {
@@ -2347,6 +2537,10 @@ window.prefetchLectureStream = function (encodedBatchId, encodedLectureId, encod
   const subjectId = safeDecodeURIComponent(
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
+  if (EXTERNAL_PLAYER_ENABLED) {
+    resolveSubjectMeta(batchId, subjectId).catch(() => {});
+    return;
+  }
   ensureHlsLoaded();
   resolveAndFetchStreamUrl(batchId, subjectId, lectureId, 20000, false).catch(() => {});
 };
@@ -3296,6 +3490,7 @@ window.playVideoDirect = async function (
   encodedDuration = "",
   encodedFallbackUrl = "",
   encodedSubjectId = "",
+  encodedTopicId = "",
 ) {
   const batchId = safeDecodeURIComponent(encodedBatchId);
   const lectureId = safeDecodeURIComponent(encodedLectureId);
@@ -3306,12 +3501,52 @@ window.playVideoDirect = async function (
   const subjectId = safeDecodeURIComponent(
     encodedSubjectId || state.contentPagination.subjectId || state.currentRoute?.params?.subjectId || "",
   );
+  const topicId = safeDecodeURIComponent(
+    encodedTopicId || state.contentPagination.topicId || state.currentRoute?.params?.topicId || "",
+  );
 
   const item = state.contentPagination.items.find(
     (i) =>
       (i._id || i.id) === lectureId ||
       (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
   );
+
+  if (EXTERNAL_PLAYER_ENABLED && batchId && lectureId) {
+    const firstTag = Array.isArray(item?.tags) ? item.tags[0] : null;
+    const itemTagId =
+      firstTag && typeof firstTag === "object"
+        ? String(firstTag._id || firstTag.id || "").trim()
+        : "";
+    const itemTagName =
+      firstTag && typeof firstTag === "object"
+        ? String(firstTag.name || "").trim()
+        : typeof firstTag === "string"
+          ? firstTag.trim()
+          : "";
+
+    const subjectMeta = await resolveSubjectMeta(batchId, subjectId);
+    const topicMeta = await resolveTopicMeta(
+      batchId,
+      subjectMeta.slug || subjectId,
+      topicId,
+      itemTagId,
+      itemTagName,
+    );
+
+    const externalUrl = buildExternalPlayerUrl({
+      bid: batchId,
+      sid: subjectMeta.id || subjectId,
+      vid: lectureId,
+      tid: topicMeta.id || itemTagId,
+      subjectSlug: subjectMeta.slug || (!isMongoObjectId(subjectId) ? subjectId : ""),
+      topicSlug: topicMeta.slug || (!isMongoObjectId(topicId) ? topicId : ""),
+      title,
+    });
+
+    window.location.href = externalUrl;
+    return;
+  }
+
   const metadataFallbackUrl = normalizeStreamUrl(
     fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "",
   );
