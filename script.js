@@ -25,9 +25,13 @@ const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt4.workers.dev",
 ];
 const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
-// Temporary external player redirection (set to false to restore built-in watch.html player)
-const EXTERNAL_PLAYER_ENABLED = true;
+// Built-in watch.html player powered by TRMS gateway (with worker & API fallbacks)
+const EXTERNAL_PLAYER_ENABLED = false;
 const EXTERNAL_PLAYER_BASE = "https://pwplayer.ai.studio/";
+const TRMS_GATEWAY_BASE = "https://trms-ec381a811f48.herokuapp.com";
+const TRMS_QE = [95, 58, 140, 30, 123, 77, 146, 110];
+const TRMS_JE = 167;
+const WATCH_PROGRESS_PREFIX = "pw_watch_progress_";
 const BATCH_PAGE_SIZE = 48;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
 const PREFERRED_QUALITY_KEY = "pw_preferred_quality";
@@ -231,6 +235,14 @@ const el = {
   seePdfBtn: document.getElementById("seePdfBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
   downloadBtnLabel: document.getElementById("downloadBtnLabel"),
+  // Player Choice Modal
+  playerChoiceModal: document.getElementById("playerChoiceModal"),
+  playerChoiceLectureTitle: document.getElementById("playerChoiceLectureTitle"),
+  playerChoiceDuration: document.getElementById("playerChoiceDuration"),
+  closePlayerChoiceBtn: document.getElementById("closePlayerChoiceBtn"),
+  chooseInbuiltPlayerBtn: document.getElementById("chooseInbuiltPlayerBtn"),
+  chooseExternalPlayerBtn: document.getElementById("chooseExternalPlayerBtn"),
+  chooseExternalPlayerLabel: document.getElementById("chooseExternalPlayerLabel"),
 };
 
 if (el.mainVideoPlayer) {
@@ -344,6 +356,83 @@ function toPlayableWorkerCopyUrl(url) {
     return buildBunnyWorkerUrl(clean, pickInitialBunnyWorkerIndex());
   }
   return clean;
+}
+
+function trmsZe(str) {
+  const input = new TextEncoder().encode(String(str ?? ""));
+  const salt = new Uint8Array(4);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(salt);
+  } else {
+    for (let i = 0; i < 4; i++) salt[i] = Math.floor(Math.random() * 256);
+  }
+  const out = new Uint8Array(5 + input.length);
+  out[0] = TRMS_JE;
+  out[1] = salt[0];
+  out[2] = salt[1];
+  out[3] = salt[2];
+  out[4] = salt[3];
+  for (let i = 0; i < input.length; i++) {
+    out[5 + i] =
+      input[i] ^ TRMS_QE[(i + salt[i & 3]) & 7] ^ salt[(i + 1) & 3] ^ ((i * 13) & 255);
+  }
+  let bin = "";
+  for (let i = 0; i < out.length; i += 8192) {
+    bin += String.fromCharCode(...out.subarray(i, i + 8192));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function trmsQe(str) {
+  const trimmed = String(str ?? "").trim();
+  if (!trimmed) return "";
+  if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
+    const bytes = new Uint8Array(trimmed.length / 2);
+    for (let i = 0; i < trimmed.length; i += 2) {
+      bytes[i / 2] = parseInt(trimmed.slice(i, i + 2), 16) ^ TRMS_QE[(i / 2) & 7];
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  const std = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (bytes.length >= 5 && bytes[0] === TRMS_JE) {
+    const salt = [bytes[1], bytes[2], bytes[3], bytes[4]];
+    const out = new Uint8Array(bytes.length - 5);
+    for (let i = 0; i < out.length; i++) {
+      out[i] =
+        bytes[5 + i] ^ TRMS_QE[(i + salt[i & 3]) & 7] ^ salt[(i + 1) & 3] ^ ((i * 13) & 255);
+    }
+    return new TextDecoder().decode(out);
+  }
+  const out = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out[i] = bytes[i] ^ TRMS_QE[i & 7];
+  return new TextDecoder().decode(out);
+}
+
+function buildTrmsMasterStreamUrl(batchId, subjectId, lectureId, videoId = "") {
+  const payload = {
+    b: String(batchId || "").trim(),
+    s: String(subjectId || "").trim(),
+    l: String(lectureId || "").trim(),
+  };
+  const cleanVideoId = String(videoId || "").trim();
+  if (cleanVideoId) payload.v = cleanVideoId;
+  return `${TRMS_GATEWAY_BASE}/s/m/${trmsZe(JSON.stringify(payload))}.m3u8`;
+}
+
+function buildTrmsProxyHlsUrl(rawUrl) {
+  const clean = normalizeStreamUrl(rawUrl);
+  if (!clean) return "";
+  return `${TRMS_GATEWAY_BASE}/s/p/${trmsZe(clean)}.m3u8`;
+}
+
+function buildTrmsProxyMp4Url(rawUrl) {
+  const clean = normalizeStreamUrl(rawUrl);
+  if (!clean) return "";
+  return `${TRMS_GATEWAY_BASE}/s/o/${trmsZe(clean)}`;
 }
 
 function buildLectureDownloaderUrl(activeStreamUrl) {
@@ -2542,7 +2631,7 @@ window.prefetchLectureStream = function (encodedBatchId, encodedLectureId, encod
     return;
   }
   ensureHlsLoaded();
-  resolveAndFetchStreamUrl(batchId, subjectId, lectureId, 20000, false).catch(() => {});
+  resolveSubjectMeta(batchId, subjectId).catch(() => {});
 };
 
 function advanceToNextPlaybackStep(token) {
@@ -3482,6 +3571,84 @@ if (el.playerCopyUrlBtn) {
   });
 }
 
+function closePlayerChoiceModal() {
+  if (el.playerChoiceModal) el.playerChoiceModal.style.display = "none";
+  if (el.chooseExternalPlayerBtn) el.chooseExternalPlayerBtn.disabled = false;
+  if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = false;
+  if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "External Player";
+  state.pendingPlayerChoice = null;
+}
+
+function launchInbuiltLecturePlayer(ctx) {
+  const {
+    batchId,
+    subjectId,
+    lectureId,
+    videoDetailsId,
+    title,
+    duration,
+    fallbackUrl,
+    item,
+  } = ctx;
+
+  const metadataFallbackUrl = normalizeStreamUrl(
+    fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "",
+  );
+
+  const cachedHexSub = isMongoObjectId(subjectId)
+    ? subjectId
+    : state.subjectSlugToId[`${batchId}::${subjectId}`] || "";
+
+  const params = new URLSearchParams();
+  if (batchId) params.set("batchId", batchId);
+  if (subjectId) params.set("subjectId", subjectId);
+  if (cachedHexSub) params.set("hexSubjectId", cachedHexSub);
+  if (lectureId) params.set("lectureId", lectureId);
+  if (videoDetailsId) params.set("videoId", videoDetailsId);
+  if (title) params.set("title", title);
+  if (duration) params.set("duration", duration);
+  if (metadataFallbackUrl) params.set("fallbackUrl", metadataFallbackUrl);
+  if (window.location.hash) params.set("returnHash", window.location.hash);
+
+  window.location.href = `./watch.html?${params.toString()}`;
+}
+
+async function launchExternalLecturePlayer(ctx) {
+  const { batchId, subjectId, lectureId, topicId, title, item } = ctx;
+  const firstTag = Array.isArray(item?.tags) ? item.tags[0] : null;
+  const itemTagId =
+    firstTag && typeof firstTag === "object"
+      ? String(firstTag._id || firstTag.id || "").trim()
+      : "";
+  const itemTagName =
+    firstTag && typeof firstTag === "object"
+      ? String(firstTag.name || "").trim()
+      : typeof firstTag === "string"
+        ? firstTag.trim()
+        : "";
+
+  const subjectMeta = await resolveSubjectMeta(batchId, subjectId);
+  const topicMeta = await resolveTopicMeta(
+    batchId,
+    subjectMeta.slug || subjectId,
+    topicId,
+    itemTagId,
+    itemTagName,
+  );
+
+  const externalUrl = buildExternalPlayerUrl({
+    bid: batchId,
+    sid: subjectMeta.id || subjectId,
+    vid: lectureId,
+    tid: topicMeta.id || itemTagId,
+    subjectSlug: subjectMeta.slug || (!isMongoObjectId(subjectId) ? subjectId : ""),
+    topicSlug: topicMeta.slug || (!isMongoObjectId(topicId) ? topicId : ""),
+    title,
+  });
+
+  window.location.href = externalUrl;
+}
+
 window.playVideoDirect = async function (
   encodedBatchId,
   encodedLectureId,
@@ -3494,7 +3661,7 @@ window.playVideoDirect = async function (
 ) {
   const batchId = safeDecodeURIComponent(encodedBatchId);
   const lectureId = safeDecodeURIComponent(encodedLectureId);
-  const _videoDetailsId = safeDecodeURIComponent(encodedVideoDetailsId || "");
+  const videoDetailsId = safeDecodeURIComponent(encodedVideoDetailsId || "");
   const title = safeDecodeURIComponent(encodedTitle);
   const duration = safeDecodeURIComponent(encodedDuration || "");
   const fallbackUrl = safeDecodeURIComponent(encodedFallbackUrl || "");
@@ -3508,60 +3675,97 @@ window.playVideoDirect = async function (
   const item = state.contentPagination.items.find(
     (i) =>
       (i._id || i.id) === lectureId ||
-      (i.videoDetails?._id || i.videoDetails?.id) === _videoDetailsId,
+      (i.videoDetails?._id || i.videoDetails?.id) === videoDetailsId,
   );
 
-  if (EXTERNAL_PLAYER_ENABLED && batchId && lectureId) {
-    const firstTag = Array.isArray(item?.tags) ? item.tags[0] : null;
-    const itemTagId =
-      firstTag && typeof firstTag === "object"
-        ? String(firstTag._id || firstTag.id || "").trim()
-        : "";
-    const itemTagName =
-      firstTag && typeof firstTag === "object"
-        ? String(firstTag.name || "").trim()
-        : typeof firstTag === "string"
-          ? firstTag.trim()
-          : "";
+  const ctx = {
+    batchId,
+    subjectId,
+    lectureId,
+    videoDetailsId,
+    topicId,
+    title: title || "Lecture Video",
+    duration,
+    fallbackUrl,
+    item,
+  };
 
-    const subjectMeta = await resolveSubjectMeta(batchId, subjectId);
-    const topicMeta = await resolveTopicMeta(
-      batchId,
-      subjectMeta.slug || subjectId,
-      topicId,
-      itemTagId,
-      itemTagName,
-    );
+  if (batchId && lectureId && el.playerChoiceModal) {
+    state.pendingPlayerChoice = ctx;
+    if (el.playerChoiceLectureTitle) {
+      el.playerChoiceLectureTitle.textContent = ctx.title;
+    }
+    if (el.playerChoiceDuration) {
+      if (duration) {
+        el.playerChoiceDuration.textContent = `Duration: ${duration}`;
+        el.playerChoiceDuration.style.display = "block";
+      } else {
+        el.playerChoiceDuration.style.display = "none";
+      }
+    }
+    if (el.chooseExternalPlayerBtn) el.chooseExternalPlayerBtn.disabled = false;
+    if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = false;
+    if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "External Player";
+    el.playerChoiceModal.style.display = "flex";
 
-    const externalUrl = buildExternalPlayerUrl({
-      bid: batchId,
-      sid: subjectMeta.id || subjectId,
-      vid: lectureId,
-      tid: topicMeta.id || itemTagId,
-      subjectSlug: subjectMeta.slug || (!isMongoObjectId(subjectId) ? subjectId : ""),
-      topicSlug: topicMeta.slug || (!isMongoObjectId(topicId) ? topicId : ""),
-      title,
-    });
-
-    window.location.href = externalUrl;
+    // Pre-warm subject metadata while user chooses player
+    resolveSubjectMeta(batchId, subjectId).catch(() => {});
     return;
   }
 
-  const metadataFallbackUrl = normalizeStreamUrl(
-    fallbackUrl || item?.url || item?.videoDetails?.videoUrl || "",
-  );
+  if (EXTERNAL_PLAYER_ENABLED && batchId && lectureId) {
+    await launchExternalLecturePlayer(ctx);
+    return;
+  }
 
-  const params = new URLSearchParams();
-  if (batchId) params.set("batchId", batchId);
-  if (subjectId) params.set("subjectId", subjectId);
-  if (lectureId) params.set("lectureId", lectureId);
-  if (title) params.set("title", title);
-  if (duration) params.set("duration", duration);
-  if (metadataFallbackUrl) params.set("fallbackUrl", metadataFallbackUrl);
-  if (window.location.hash) params.set("returnHash", window.location.hash);
-
-  window.location.href = `./watch.html?${params.toString()}`;
+  launchInbuiltLecturePlayer(ctx);
 };
+
+if (el.closePlayerChoiceBtn) {
+  el.closePlayerChoiceBtn.addEventListener("click", closePlayerChoiceModal);
+}
+
+if (el.playerChoiceModal) {
+  el.playerChoiceModal.addEventListener("click", (e) => {
+    if (e.target === el.playerChoiceModal) closePlayerChoiceModal();
+  });
+}
+
+if (el.chooseInbuiltPlayerBtn) {
+  el.chooseInbuiltPlayerBtn.addEventListener("click", () => {
+    const ctx = state.pendingPlayerChoice;
+    if (!ctx) return;
+    closePlayerChoiceModal();
+    launchInbuiltLecturePlayer(ctx);
+  });
+}
+
+if (el.chooseExternalPlayerBtn) {
+  el.chooseExternalPlayerBtn.addEventListener("click", async () => {
+    const ctx = state.pendingPlayerChoice;
+    if (!ctx) return;
+    el.chooseExternalPlayerBtn.disabled = true;
+    if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = true;
+    if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "Opening...";
+    try {
+      await launchExternalLecturePlayer(ctx);
+    } catch {
+      el.chooseExternalPlayerBtn.disabled = false;
+      if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = false;
+      if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "External Player";
+    }
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key === "Escape" &&
+    el.playerChoiceModal &&
+    el.playerChoiceModal.style.display === "flex"
+  ) {
+    closePlayerChoiceModal();
+  }
+});
 
 // Quality change event (supports HLS multi-level, CloudFront renditions, Shaka, Dash.js)
 if (el.playerQualitySelect) {
@@ -5197,10 +5401,13 @@ function initWatchPage() {
     subjectId: "",
     hexSubjectId: "",
     lectureId: "",
+    videoId: "",
     title: "Lecture Video",
     durationText: "",
     fallbackUrl: "",
     returnHash: "",
+    lastSavedProgressAt: 0,
+    restoredResumeOnce: false,
     activeTab: "attachments",
     settingsView: "root",
     speed: 1,
@@ -5439,7 +5646,15 @@ function initWatchPage() {
     wState.activeStreamUrl = step.url;
     wState.activeCopyUrl = step.copyUrl || step.url;
 
-    if (step.engine === "hls-direct" || step.engine === "hls-proxy") {
+    if (step.engine === "hls-trms") {
+      const ok = await ensureHlsLoaded();
+      if (token !== wState.playToken) return;
+      if (!ok || !window.Hls || !window.Hls.isSupported()) {
+        advanceWatchStep(token);
+        return;
+      }
+      playWatchTrmsHlsStep(step.url, step.copyUrl || step.url, token);
+    } else if (step.engine === "hls-direct" || step.engine === "hls-proxy") {
       const ok = await ensureHlsLoaded();
       if (token !== wState.playToken) return;
       if (!ok || !window.Hls || !window.Hls.isSupported()) {
@@ -5463,6 +5678,232 @@ function initWatchPage() {
     } else {
       advanceWatchStep(token);
     }
+  }
+
+  function getWatchProgressKey() {
+    const id = wState.lectureId || wState.videoId || wState.fallbackUrl;
+    return id ? `${WATCH_PROGRESS_PREFIX}${id}` : "";
+  }
+
+  function readSavedWatchProgress() {
+    try {
+      const key = getWatchProgressKey();
+      if (!key) return 0;
+      const raw = localStorage.getItem(key);
+      const sec = Number(raw);
+      return Number.isFinite(sec) && sec > 5 ? sec : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function saveWatchProgress(sec, dur = 0) {
+    try {
+      const key = getWatchProgressKey();
+      if (!key) return;
+      if (dur > 0 && sec >= dur - 15) {
+        localStorage.removeItem(key);
+        return;
+      }
+      if (sec > 5) {
+        localStorage.setItem(key, String(Math.floor(sec)));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function playWatchTrmsHlsStep(masterUrl, copyUrl, token) {
+    if (token !== wState.playToken) return;
+
+    const BaseLoader = window.Hls.DefaultConfig.loader;
+    class TrmsPlaylistLoader extends BaseLoader {
+      load(context, config, callbacks) {
+        if (context && typeof context.url === "string" && context.url.startsWith("/s/")) {
+          context.url = `${TRMS_GATEWAY_BASE}${context.url}`;
+        }
+        const origOnSuccess = callbacks?.onSuccess;
+        const wrappedCallbacks = {
+          ...callbacks,
+          onSuccess(response, stats, ctx, networkDetails) {
+            if (
+              response &&
+              typeof response.data === "string" &&
+              !response.data.trimStart().startsWith("#EXTM3U")
+            ) {
+              try {
+                const decoded = trmsQe(response.data);
+                if (decoded && decoded.trimStart().startsWith("#EXTM3U")) {
+                  response = { ...response, data: decoded };
+                }
+              } catch {
+                // leave original response if decoding fails
+              }
+            }
+            if (origOnSuccess) origOnSuccess(response, stats, ctx, networkDetails);
+          },
+        };
+        return super.load(context, config, wrappedCallbacks);
+      }
+    }
+
+    const savedResumeSec = !wState.restoredResumeOnce ? readSavedWatchProgress() : 0;
+    let mediaRetries = 0;
+    let networkRetries = 0;
+    let exited = false;
+
+    const hlsConfig = {
+      enableWorker: true,
+      enableSoftwareAES: true,
+      lowLatencyMode: false,
+      autoStartLoad: true,
+      startFragPrefetch: true,
+      progressive: typeof window.fetch === "function",
+      startPosition: savedResumeSec > 5 ? savedResumeSec : -1,
+      backBufferLength: 60,
+      maxBufferLength: 60,
+      maxMaxBufferLength: 300,
+      maxBufferSize: 80 * 1000 * 1000,
+      maxBufferHole: 1.5,
+      highBufferWatchdogPeriod: 1,
+      nudgeOffset: 0.15,
+      nudgeMaxRetry: 10,
+      pLoader: TrmsPlaylistLoader,
+      xhrSetup: (xhr) => {
+        xhr.withCredentials = false;
+      },
+      fetchSetup: (context, initParams) => {
+        let reqUrl = String(context?.url || "");
+        if (reqUrl.startsWith("/s/")) reqUrl = `${TRMS_GATEWAY_BASE}${reqUrl}`;
+        // Strip custom/Range headers so browser issues a simple CORS GET with zero OPTIONS preflight
+        return new Request(reqUrl, {
+          method: "GET",
+          mode: "cors",
+          credentials: "omit",
+          signal: initParams?.signal,
+        });
+      },
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 25000,
+          maxLoadTimeMs: 30000,
+          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 800, maxRetryDelayMs: 3000 },
+          errorRetry: { maxNumRetry: 1, retryDelayMs: 800, maxRetryDelayMs: 3000 },
+        },
+      },
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 25000,
+          maxLoadTimeMs: 90000,
+          timeoutRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+          errorRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+        },
+      },
+    };
+
+    const hls = new window.Hls(hlsConfig);
+    wState.hlsInstance = hls;
+    wState.activeStreamUrl = masterUrl;
+    wState.activeCopyUrl = copyUrl || masterUrl;
+
+    const markReady = () => {
+      if (token !== wState.playToken) return;
+      hideStageLoading();
+      showTopDownloadBtn(masterUrl);
+      if (savedResumeSec > 5 && !wState.restoredResumeOnce) {
+        wState.restoredResumeOnce = true;
+        showToast(`Resumed from ${formatSeconds(savedResumeSec)}`);
+      }
+      dom.video.removeEventListener("loadeddata", markReady);
+      dom.video.removeEventListener("canplay", markReady);
+      dom.video.removeEventListener("playing", markReady);
+    };
+
+    dom.video.addEventListener("loadeddata", markReady);
+    dom.video.addEventListener("canplay", markReady);
+    dom.video.addEventListener("playing", markReady);
+    hls.attachMedia(dom.video);
+    hls.loadSource(masterUrl);
+
+    hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+      if (token !== wState.playToken) return;
+      const levels = (data.levels || []).map((lvl, idx) => ({
+        value: String(idx),
+        height: Number(lvl.height || 0),
+        label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
+      }));
+      const unique = [];
+      const seenH = new Set();
+      levels
+        .sort((a, b) => b.height - a.height)
+        .forEach((l) => {
+          if (l.height > 0 && seenH.has(l.height)) return;
+          if (l.height > 0) seenH.add(l.height);
+          unique.push(l);
+        });
+
+      if (unique.length > 1) {
+        wState.qualityMode = { type: "hls", entries: unique, selectedValue: "-1" };
+      } else if (unique.length === 1 && unique[0].height > 0) {
+        wState.qualityMode = { type: "single", entries: unique, selectedValue: unique[0].value };
+      } else {
+        wState.qualityMode = { type: "single", entries: [], selectedValue: "-1" };
+      }
+      if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
+
+      dom.video.playbackRate = wState.speed;
+      dom.video.play().catch(() => {
+        // Autoplay with audio may be blocked by browser policy; user can click play once first frame buffers
+      });
+    });
+
+    hls.on(window.Hls.Events.BUFFER_APPENDED, () => {
+      markReady();
+      if (dom.video.paused && dom.video.readyState >= 2 && dom.video.currentTime === 0) {
+        dom.video.play().catch(() => {});
+      }
+    });
+
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
+      markReady();
+    });
+
+    hls.on(window.Hls.Events.ERROR, (_e, data) => {
+      if (token !== wState.playToken || exited) return;
+      const isNet = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
+      const isManifestFail =
+        isNet &&
+        [
+          window.Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
+          window.Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT,
+          window.Hls.ErrorDetails.MANIFEST_PARSING_ERROR,
+          window.Hls.ErrorDetails.LEVEL_LOAD_ERROR,
+        ].includes(data.details);
+
+      if (!data.fatal && !isManifestFail) return;
+
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 3) {
+        mediaRetries += 1;
+        if (mediaRetries === 2) hls.swapAudioCodec();
+        hls.recoverMediaError();
+        return;
+      }
+
+      if (isNet && !isManifestFail && networkRetries < 3) {
+        networkRetries += 1;
+        hls.startLoad();
+        return;
+      }
+
+      exited = true;
+      try {
+        hls.destroy();
+      } catch {
+        // ignore
+      }
+      if (wState.hlsInstance === hls) wState.hlsInstance = null;
+      advanceWatchStep(token);
+    });
   }
 
   function playWatchHlsStep(
@@ -6402,6 +6843,32 @@ function initWatchPage() {
     }
     wState.lastApiError = "";
     const steps = [];
+
+    if (wState.batchId && wState.lectureId) {
+      const primarySub = wState.hexSubjectId || wState.subjectId;
+      if (primarySub) {
+        const trmsPrimaryUrl = buildTrmsMasterStreamUrl(wState.batchId, primarySub, wState.lectureId);
+        steps.push({ engine: "hls-trms", url: trmsPrimaryUrl, copyUrl: trmsPrimaryUrl });
+        if (wState.videoId) {
+          const withVidUrl = buildTrmsMasterStreamUrl(
+            wState.batchId,
+            primarySub,
+            wState.lectureId,
+            wState.videoId,
+          );
+          steps.push({ engine: "hls-trms", url: withVidUrl, copyUrl: withVidUrl });
+        }
+      }
+      if (wState.subjectId && wState.subjectId !== primarySub) {
+        const trmsRawSubUrl = buildTrmsMasterStreamUrl(
+          wState.batchId,
+          wState.subjectId,
+          wState.lectureId,
+        );
+        steps.push({ engine: "hls-trms", url: trmsRawSubUrl, copyUrl: trmsRawSubUrl });
+      }
+    }
+
     if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
       steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl));
     }
@@ -6409,6 +6876,17 @@ function initWatchPage() {
       steps.push({ engine: "stream-url-api" });
     }
     if (wState.fallbackUrl && !isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
+      if (/\.m3u8(\?|#|$)/i.test(wState.fallbackUrl)) {
+        const trmsProxyHls = buildTrmsProxyHlsUrl(wState.fallbackUrl);
+        if (trmsProxyHls) {
+          steps.push({ engine: "hls-trms", url: trmsProxyHls, copyUrl: wState.fallbackUrl });
+        }
+      } else if (/\.mp4(\?|#|$)/i.test(wState.fallbackUrl)) {
+        const trmsProxyMp4 = buildTrmsProxyMp4Url(wState.fallbackUrl);
+        if (trmsProxyMp4) {
+          steps.push({ engine: "native-direct", url: trmsProxyMp4, copyUrl: wState.fallbackUrl });
+        }
+      }
       steps.push(...buildWatchGenericSteps(wState.fallbackUrl));
     }
     wState.steps = steps;
@@ -6651,6 +7129,11 @@ function initWatchPage() {
         }
       }
       syncActiveSlideHighlight(cur);
+      const now = Date.now();
+      if (cur > 5 && now - wState.lastSavedProgressAt >= 5000) {
+        wState.lastSavedProgressAt = now;
+        saveWatchProgress(cur, dur);
+      }
     });
     dom.video.addEventListener("progress", () => {
       const dur = dom.video.duration;
@@ -6749,6 +7232,7 @@ function initWatchPage() {
     wState.batchId = (params.get("batchId") || "").trim();
     wState.subjectId = (params.get("subjectId") || "").trim();
     wState.lectureId = (params.get("lectureId") || params.get("scheduleId") || "").trim();
+    wState.videoId = (params.get("videoId") || "").trim();
     wState.title = (params.get("title") || "Lecture Video").trim();
     wState.durationText = (params.get("duration") || "").trim();
     wState.fallbackUrl = normalizeStreamUrl(params.get("fallbackUrl") || params.get("url") || "");
@@ -6759,7 +7243,12 @@ function initWatchPage() {
       dom.durationLabel.textContent = wState.durationText;
     }
 
-    if (wState.batchId && wState.subjectId) {
+    const passedHexSub = (params.get("hexSubjectId") || "").trim();
+    if (isMongoObjectId(passedHexSub)) {
+      wState.hexSubjectId = passedHexSub;
+    } else if (isMongoObjectId(wState.subjectId)) {
+      wState.hexSubjectId = wState.subjectId;
+    } else if (wState.batchId && wState.subjectId) {
       wState.hexSubjectId = await resolveSubjectHexId(wState.batchId, wState.subjectId);
     } else {
       wState.hexSubjectId = wState.subjectId;
