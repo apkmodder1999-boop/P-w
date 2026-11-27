@@ -25,12 +25,18 @@ const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt4.workers.dev",
 ];
 const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
-// Built-in watch.html player powered by TRMS gateway (with worker & API fallbacks)
+// Primary HLS streaming worker pool (decodes playlists, fixes video/mp2t & CORS/Range)
 const EXTERNAL_PLAYER_ENABLED = false;
 const EXTERNAL_PLAYER_BASE = "https://pwplayer.ai.studio/";
-const TRMS_GATEWAY_BASE = "https://trms-ec381a811f48.herokuapp.com";
-const TRMS_QE = [95, 58, 140, 30, 123, 77, 146, 110];
-const TRMS_JE = 167;
+const STREAM_WORKERS = [
+  "https://1.lrnt1.workers.dev",
+  "https://1.lrnt2.workers.dev",
+  "https://1.lrnt3.workers.dev",
+  "https://1.lrnt4.workers.dev",
+  "https://1.lrnt5.workers.dev",
+];
+const streamWorkerCooldownUntil = new Array(STREAM_WORKERS.length).fill(0);
+let streamWorkerCursor = Math.floor(Math.random() * STREAM_WORKERS.length);
 const WATCH_PROGRESS_PREFIX = "pw_watch_progress_";
 const BATCH_PAGE_SIZE = 48;
 const ENROLLED_STORAGE_KEY = "pw_enrolled_batches";
@@ -348,91 +354,96 @@ function isBunnyOrTestwaveUrl(url) {
   );
 }
 
+function getStreamWorkerIndexFromUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return -1;
+  return STREAM_WORKERS.findIndex((host) => s.startsWith(host));
+}
+
+function markStreamWorkerCooldown(workerIdx, durationMs = 30000) {
+  if (workerIdx >= 0 && workerIdx < streamWorkerCooldownUntil.length) {
+    streamWorkerCooldownUntil[workerIdx] = Date.now() + durationMs;
+  }
+}
+
+function pickHealthyStreamWorkerIndex(preferredIdx = -1) {
+  const now = Date.now();
+  if (preferredIdx >= 0 && preferredIdx < STREAM_WORKERS.length) {
+    return preferredIdx;
+  }
+  const total = STREAM_WORKERS.length;
+  for (let offset = 0; offset < total; offset++) {
+    const idx = (streamWorkerCursor + offset) % total;
+    if ((streamWorkerCooldownUntil[idx] || 0) <= now) {
+      streamWorkerCursor = (idx + 1) % total;
+      return idx;
+    }
+  }
+  const fallbackIdx = streamWorkerCursor % total;
+  streamWorkerCursor = (fallbackIdx + 1) % total;
+  return fallbackIdx;
+}
+
+function getNextHealthyStreamWorkerIndex(currentIdx) {
+  const now = Date.now();
+  const total = STREAM_WORKERS.length;
+  for (let offset = 1; offset < total; offset++) {
+    const idx = (currentIdx + offset) % total;
+    if ((streamWorkerCooldownUntil[idx] || 0) <= now) return idx;
+  }
+  return (currentIdx + 1) % total;
+}
+
+function swapStreamWorkerHost(workerUrl, nextWorkerIdx) {
+  try {
+    const parsed = new URL(workerUrl);
+    const nextOrigin = STREAM_WORKERS[nextWorkerIdx % STREAM_WORKERS.length];
+    return `${nextOrigin}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return workerUrl;
+  }
+}
+
+function buildStreamWorkerMasterUrl(batchId, subjectId, lectureId, videoId = "", workerIdx = -1) {
+  const idx = pickHealthyStreamWorkerIndex(workerIdx);
+  const host = STREAM_WORKERS[idx];
+  const params = new URLSearchParams();
+  params.set("b", String(batchId || "").trim());
+  params.set("s", String(subjectId || "").trim());
+  params.set("l", String(lectureId || "").trim());
+  const cleanVid = String(videoId || "").trim();
+  if (cleanVid) params.set("v", cleanVid);
+  return `${host}/master.m3u8?${params.toString()}`;
+}
+
+function buildStreamWorkerProxyHlsUrl(rawUrl, workerIdx = -1) {
+  const clean = normalizeStreamUrl(rawUrl);
+  if (!clean) return "";
+  if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
+  const idx = pickHealthyStreamWorkerIndex(workerIdx);
+  return `${STREAM_WORKERS[idx]}/proxy.m3u8?url=${encodeURIComponent(clean)}`;
+}
+
+function buildStreamWorkerSegUrl(rawUrl, workerIdx = -1) {
+  const clean = normalizeStreamUrl(rawUrl);
+  if (!clean) return "";
+  if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
+  const idx = pickHealthyStreamWorkerIndex(workerIdx);
+  return `${STREAM_WORKERS[idx]}/seg?url=${encodeURIComponent(clean)}`;
+}
+
 function toPlayableWorkerCopyUrl(url) {
   const clean = String(url || "").trim();
   if (!clean) return "";
+  if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
   if (getBunnyWorkerIndexFromUrl(clean) >= 0) return clean;
   if (isBunnyOrTestwaveUrl(clean)) {
     return buildBunnyWorkerUrl(clean, pickInitialBunnyWorkerIndex());
   }
+  if (/\.m3u8(\?|#|$)/i.test(clean)) {
+    return buildStreamWorkerProxyHlsUrl(clean);
+  }
   return clean;
-}
-
-function trmsZe(str) {
-  const input = new TextEncoder().encode(String(str ?? ""));
-  const salt = new Uint8Array(4);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(salt);
-  } else {
-    for (let i = 0; i < 4; i++) salt[i] = Math.floor(Math.random() * 256);
-  }
-  const out = new Uint8Array(5 + input.length);
-  out[0] = TRMS_JE;
-  out[1] = salt[0];
-  out[2] = salt[1];
-  out[3] = salt[2];
-  out[4] = salt[3];
-  for (let i = 0; i < input.length; i++) {
-    out[5 + i] =
-      input[i] ^ TRMS_QE[(i + salt[i & 3]) & 7] ^ salt[(i + 1) & 3] ^ ((i * 13) & 255);
-  }
-  let bin = "";
-  for (let i = 0; i < out.length; i += 8192) {
-    bin += String.fromCharCode(...out.subarray(i, i + 8192));
-  }
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function trmsQe(str) {
-  const trimmed = String(str ?? "").trim();
-  if (!trimmed) return "";
-  if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
-    const bytes = new Uint8Array(trimmed.length / 2);
-    for (let i = 0; i < trimmed.length; i += 2) {
-      bytes[i / 2] = parseInt(trimmed.slice(i, i + 2), 16) ^ TRMS_QE[(i / 2) & 7];
-    }
-    return new TextDecoder().decode(bytes);
-  }
-  const std = trimmed.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
-  const bin = atob(padded);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  if (bytes.length >= 5 && bytes[0] === TRMS_JE) {
-    const salt = [bytes[1], bytes[2], bytes[3], bytes[4]];
-    const out = new Uint8Array(bytes.length - 5);
-    for (let i = 0; i < out.length; i++) {
-      out[i] =
-        bytes[5 + i] ^ TRMS_QE[(i + salt[i & 3]) & 7] ^ salt[(i + 1) & 3] ^ ((i * 13) & 255);
-    }
-    return new TextDecoder().decode(out);
-  }
-  const out = new Uint8Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = bytes[i] ^ TRMS_QE[i & 7];
-  return new TextDecoder().decode(out);
-}
-
-function buildTrmsMasterStreamUrl(batchId, subjectId, lectureId, videoId = "") {
-  const payload = {
-    b: String(batchId || "").trim(),
-    s: String(subjectId || "").trim(),
-    l: String(lectureId || "").trim(),
-  };
-  const cleanVideoId = String(videoId || "").trim();
-  if (cleanVideoId) payload.v = cleanVideoId;
-  return `${TRMS_GATEWAY_BASE}/s/m/${trmsZe(JSON.stringify(payload))}.m3u8`;
-}
-
-function buildTrmsProxyHlsUrl(rawUrl) {
-  const clean = normalizeStreamUrl(rawUrl);
-  if (!clean) return "";
-  return `${TRMS_GATEWAY_BASE}/s/p/${trmsZe(clean)}.m3u8`;
-}
-
-function buildTrmsProxyMp4Url(rawUrl) {
-  const clean = normalizeStreamUrl(rawUrl);
-  if (!clean) return "";
-  return `${TRMS_GATEWAY_BASE}/s/o/${trmsZe(clean)}`;
 }
 
 function buildLectureDownloaderUrl(activeStreamUrl) {
@@ -440,8 +451,7 @@ function buildLectureDownloaderUrl(activeStreamUrl) {
   if (!targetUrl) return "";
 
   // learntopper.in/downloader runs decodeURIComponent(location.search.substring(1)) once.
-  // Escaping "%" -> "%25" keeps the URL readable (?https://cdn.lrntX.workers.dev/stream.m3u8?dnurl=...)
-  // while preserving nested %3F / %26 inside dnurl (Policy, Signature, Key-Pair-Id) intact after decoding.
+  // Escaping "%" -> "%25" keeps the proxied worker URL readable and preserves nested query params.
   const safeQueryTarget = targetUrl.replace(/%/g, "%25").replace(/#/g, "%23");
   return `${LECTURE_DOWNLOADER_BASE}${safeQueryTarget}`;
 }
@@ -5410,6 +5420,7 @@ function initWatchPage() {
     restoredResumeOnce: false,
     activeTab: "attachments",
     settingsView: "root",
+    serverMode: "auto",
     speed: 1,
     audioMode: false,
     isLocked: false,
@@ -5646,14 +5657,21 @@ function initWatchPage() {
     wState.activeStreamUrl = step.url;
     wState.activeCopyUrl = step.copyUrl || step.url;
 
-    if (step.engine === "hls-trms") {
+    if (step.engine === "hls-worker") {
       const ok = await ensureHlsLoaded();
       if (token !== wState.playToken) return;
       if (!ok || !window.Hls || !window.Hls.isSupported()) {
         advanceWatchStep(token);
         return;
       }
-      playWatchTrmsHlsStep(step.url, step.copyUrl || step.url, token);
+      playWatchWorkerHlsStep(
+        step.url,
+        token,
+        getStreamWorkerIndexFromUrl(step.url),
+        1,
+        typeof step.resumeTime === "number" ? step.resumeTime : -1,
+        Boolean(step.lockWorker),
+      );
     } else if (step.engine === "hls-direct" || step.engine === "hls-proxy") {
       const ok = await ensureHlsLoaded();
       if (token !== wState.playToken) return;
@@ -5713,41 +5731,18 @@ function initWatchPage() {
     }
   }
 
-  function playWatchTrmsHlsStep(masterUrl, copyUrl, token) {
+  function playWatchWorkerHlsStep(
+    workerUrl,
+    token,
+    workerIdx = 0,
+    triedCount = 1,
+    resumeTime = -1,
+    lockWorker = false,
+  ) {
     if (token !== wState.playToken) return;
 
-    const BaseLoader = window.Hls.DefaultConfig.loader;
-    class TrmsPlaylistLoader extends BaseLoader {
-      load(context, config, callbacks) {
-        if (context && typeof context.url === "string" && context.url.startsWith("/s/")) {
-          context.url = `${TRMS_GATEWAY_BASE}${context.url}`;
-        }
-        const origOnSuccess = callbacks?.onSuccess;
-        const wrappedCallbacks = {
-          ...callbacks,
-          onSuccess(response, stats, ctx, networkDetails) {
-            if (
-              response &&
-              typeof response.data === "string" &&
-              !response.data.trimStart().startsWith("#EXTM3U")
-            ) {
-              try {
-                const decoded = trmsQe(response.data);
-                if (decoded && decoded.trimStart().startsWith("#EXTM3U")) {
-                  response = { ...response, data: decoded };
-                }
-              } catch {
-                // leave original response if decoding fails
-              }
-            }
-            if (origOnSuccess) origOnSuccess(response, stats, ctx, networkDetails);
-          },
-        };
-        return super.load(context, config, wrappedCallbacks);
-      }
-    }
-
-    const savedResumeSec = !wState.restoredResumeOnce ? readSavedWatchProgress() : 0;
+    const savedResumeSec =
+      resumeTime > 0 ? resumeTime : !wState.restoredResumeOnce ? readSavedWatchProgress() : 0;
     let mediaRetries = 0;
     let networkRetries = 0;
     let exited = false;
@@ -5768,49 +5763,39 @@ function initWatchPage() {
       highBufferWatchdogPeriod: 1,
       nudgeOffset: 0.15,
       nudgeMaxRetry: 10,
-      pLoader: TrmsPlaylistLoader,
       xhrSetup: (xhr) => {
         xhr.withCredentials = false;
       },
-      fetchSetup: (context, initParams) => {
-        let reqUrl = String(context?.url || "");
-        if (reqUrl.startsWith("/s/")) reqUrl = `${TRMS_GATEWAY_BASE}${reqUrl}`;
-        // Strip custom/Range headers so browser issues a simple CORS GET with zero OPTIONS preflight
-        return new Request(reqUrl, {
-          method: "GET",
-          mode: "cors",
-          credentials: "omit",
-          signal: initParams?.signal,
-        });
-      },
+      fetchSetup: (context, initParams) =>
+        new Request(String(context?.url || ""), { ...initParams, credentials: "omit" }),
       manifestLoadPolicy: {
         default: {
           maxTimeToFirstByteMs: 25000,
           maxLoadTimeMs: 30000,
-          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 800, maxRetryDelayMs: 3000 },
-          errorRetry: { maxNumRetry: 1, retryDelayMs: 800, maxRetryDelayMs: 3000 },
+          timeoutRetry: { maxNumRetry: 1, retryDelayMs: 600, maxRetryDelayMs: 2000 },
+          errorRetry: { maxNumRetry: 1, retryDelayMs: 600, maxRetryDelayMs: 2000 },
         },
       },
       fragLoadPolicy: {
         default: {
           maxTimeToFirstByteMs: 25000,
           maxLoadTimeMs: 90000,
-          timeoutRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-          errorRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 800, maxRetryDelayMs: 3000 },
+          errorRetry: { maxNumRetry: 2, retryDelayMs: 800, maxRetryDelayMs: 3000 },
         },
       },
     };
 
     const hls = new window.Hls(hlsConfig);
     wState.hlsInstance = hls;
-    wState.activeStreamUrl = masterUrl;
-    wState.activeCopyUrl = copyUrl || masterUrl;
+    wState.activeStreamUrl = workerUrl;
+    wState.activeCopyUrl = workerUrl;
 
     const markReady = () => {
       if (token !== wState.playToken) return;
       hideStageLoading();
-      showTopDownloadBtn(masterUrl);
-      if (savedResumeSec > 5 && !wState.restoredResumeOnce) {
+      showTopDownloadBtn(workerUrl);
+      if (savedResumeSec > 5 && !wState.restoredResumeOnce && resumeTime <= 0) {
         wState.restoredResumeOnce = true;
         showToast(`Resumed from ${formatSeconds(savedResumeSec)}`);
       }
@@ -5823,7 +5808,7 @@ function initWatchPage() {
     dom.video.addEventListener("canplay", markReady);
     dom.video.addEventListener("playing", markReady);
     hls.attachMedia(dom.video);
-    hls.loadSource(masterUrl);
+    hls.loadSource(workerUrl);
 
     hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
       if (token !== wState.playToken) return;
@@ -5851,10 +5836,9 @@ function initWatchPage() {
       }
       if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
 
+      showTopDownloadBtn(workerUrl);
       dom.video.playbackRate = wState.speed;
-      dom.video.play().catch(() => {
-        // Autoplay with audio may be blocked by browser policy; user can click play once first frame buffers
-      });
+      dom.video.play().catch(() => {});
     });
 
     hls.on(window.Hls.Events.BUFFER_APPENDED, () => {
@@ -5871,6 +5855,7 @@ function initWatchPage() {
     hls.on(window.Hls.Events.ERROR, (_e, data) => {
       if (token !== wState.playToken || exited) return;
       const isNet = data.type === window.Hls.ErrorTypes.NETWORK_ERROR;
+      const code = data?.response?.code || 0;
       const isManifestFail =
         isNet &&
         [
@@ -5889,7 +5874,26 @@ function initWatchPage() {
         return;
       }
 
-      if (isNet && !isManifestFail && networkRetries < 3) {
+      // Rotate across 1.lrnt1–5.workers.dev on failure while keeping timestamp
+      if (!lockWorker && workerIdx >= 0 && triedCount < STREAM_WORKERS.length) {
+        exited = true;
+        markStreamWorkerCooldown(workerIdx, code === 429 ? 90000 : 30000);
+        const nextIdx = getNextHealthyStreamWorkerIndex(workerIdx);
+        const nextUrl = swapStreamWorkerHost(workerUrl, nextIdx);
+        const savedPos = Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 1
+          ? dom.video.currentTime
+          : resumeTime;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (wState.hlsInstance === hls) wState.hlsInstance = null;
+        playWatchWorkerHlsStep(nextUrl, token, nextIdx, triedCount + 1, savedPos, false);
+        return;
+      }
+
+      if (isNet && !isManifestFail && networkRetries < 2) {
         networkRetries += 1;
         hls.startLoad();
         return;
@@ -6499,6 +6503,15 @@ function initWatchPage() {
     dom.settingsMenuBackdrop.style.display = "none";
   }
 
+  function getServerLabel() {
+    if (wState.serverMode === "auto") return "Auto (1–5)";
+    if (wState.serverMode === "fallback") return "Fallback";
+    const idx = Number(wState.serverMode);
+    return Number.isFinite(idx) && idx >= 0 && idx < STREAM_WORKERS.length
+      ? `Server ${idx + 1}`
+      : "Auto (1–5)";
+  }
+
   function renderSettingsMenu() {
     const chevron =
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>';
@@ -6515,6 +6528,10 @@ function initWatchPage() {
           <span>Quality</span>
           <span class="settings-row-value ${wState.qualityMode.selectedValue !== "-1" ? "is-active" : ""}">${escapeHtml(getQualityLabel())} ${chevron}</span>
         </button>
+        <button type="button" class="settings-row" data-settings-nav="server">
+          <span>Stream Server</span>
+          <span class="settings-row-value ${wState.serverMode !== "auto" ? "is-active" : ""}">${escapeHtml(getServerLabel())} ${chevron}</span>
+        </button>
         <button type="button" class="settings-row" data-settings-action="audio">
           <span>Audio Mode</span>
           <span class="settings-row-value ${wState.audioMode ? "is-active" : ""}">${wState.audioMode ? "On" : "Off"} ${chevron}</span>
@@ -6523,6 +6540,31 @@ function initWatchPage() {
           <span>Sleep Timer</span>
           <span class="settings-row-value ${wState.sleepMinutes !== 0 ? "is-active" : ""}"><span data-sleep-live-label>${escapeHtml(getSleepLabel())}</span> ${chevron}</span>
         </button>
+      `;
+      return;
+    }
+
+    if (wState.settingsView === "server") {
+      const serverOptions = [
+        { value: "auto", label: "Auto (Workers 1–5)" },
+        ...STREAM_WORKERS.map((_w, i) => ({ value: String(i), label: `Server ${i + 1} (1.lrnt${i + 1})` })),
+        { value: "fallback", label: "Fallback (CDN / API)" },
+      ];
+      dom.settingsMenuCard.innerHTML = `
+        <div class="settings-submenu-header">
+          <button type="button" class="settings-back-btn" data-settings-nav="root" aria-label="Back">${backArrow}</button>
+          <span class="settings-submenu-title">Stream Server</span>
+        </div>
+        ${serverOptions
+          .map(
+            (opt) => `
+          <button type="button" class="settings-row" data-set-server="${escapeHtml(opt.value)}">
+            <span>${escapeHtml(opt.label)}</span>
+            <span class="settings-option-check">${wState.serverMode === opt.value ? "✓" : ""}</span>
+          </button>
+        `,
+          )
+          .join("")}
       `;
       return;
     }
@@ -6835,40 +6877,78 @@ function initWatchPage() {
     dom.slideLightbox.style.display = "none";
   }
 
-  function startLecturePlayback(resetCooldowns = false) {
+  function startLecturePlayback(resetCooldowns = false, resumeAtSec = -1) {
     if (resetCooldowns) {
+      streamWorkerCooldownUntil.fill(0);
       state.bunnyWorkerCooldownUntil = new Array(BUNNY_CDN_WORKERS.length).fill(0);
       state.bunnyWorkerIndex = 0;
       state.proxyCooldownUntil = new Array(STREAM_PROXY_HOSTS.length).fill(0);
     }
     wState.lastApiError = "";
     const steps = [];
+    const preferFallbackOnly = wState.serverMode === "fallback";
+    const pinnedWorkerIdx =
+      wState.serverMode !== "auto" && wState.serverMode !== "fallback"
+        ? Number(wState.serverMode)
+        : -1;
+    const isPinnedWorker =
+      Number.isFinite(pinnedWorkerIdx) &&
+      pinnedWorkerIdx >= 0 &&
+      pinnedWorkerIdx < STREAM_WORKERS.length;
 
-    if (wState.batchId && wState.lectureId) {
+    if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
       const primarySub = wState.hexSubjectId || wState.subjectId;
       if (primarySub) {
-        const trmsPrimaryUrl = buildTrmsMasterStreamUrl(wState.batchId, primarySub, wState.lectureId);
-        steps.push({ engine: "hls-trms", url: trmsPrimaryUrl, copyUrl: trmsPrimaryUrl });
+        const primaryWorkerUrl = buildStreamWorkerMasterUrl(
+          wState.batchId,
+          primarySub,
+          wState.lectureId,
+          "",
+          isPinnedWorker ? pinnedWorkerIdx : -1,
+        );
+        steps.push({
+          engine: "hls-worker",
+          url: primaryWorkerUrl,
+          copyUrl: primaryWorkerUrl,
+          resumeTime: resumeAtSec,
+          lockWorker: isPinnedWorker,
+        });
         if (wState.videoId) {
-          const withVidUrl = buildTrmsMasterStreamUrl(
+          const withVidUrl = buildStreamWorkerMasterUrl(
             wState.batchId,
             primarySub,
             wState.lectureId,
             wState.videoId,
+            isPinnedWorker ? pinnedWorkerIdx : -1,
           );
-          steps.push({ engine: "hls-trms", url: withVidUrl, copyUrl: withVidUrl });
+          steps.push({
+            engine: "hls-worker",
+            url: withVidUrl,
+            copyUrl: withVidUrl,
+            resumeTime: resumeAtSec,
+            lockWorker: isPinnedWorker,
+          });
         }
       }
       if (wState.subjectId && wState.subjectId !== primarySub) {
-        const trmsRawSubUrl = buildTrmsMasterStreamUrl(
+        const rawSubUrl = buildStreamWorkerMasterUrl(
           wState.batchId,
           wState.subjectId,
           wState.lectureId,
+          "",
+          isPinnedWorker ? pinnedWorkerIdx : -1,
         );
-        steps.push({ engine: "hls-trms", url: trmsRawSubUrl, copyUrl: trmsRawSubUrl });
+        steps.push({
+          engine: "hls-worker",
+          url: rawSubUrl,
+          copyUrl: rawSubUrl,
+          resumeTime: resumeAtSec,
+          lockWorker: isPinnedWorker,
+        });
       }
     }
 
+    // Fallback servers: Bunny/Testwave CDN workers, stream-url API, generic HLS/Shaka/Native
     if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
       steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl));
     }
@@ -6876,15 +6956,27 @@ function initWatchPage() {
       steps.push({ engine: "stream-url-api" });
     }
     if (wState.fallbackUrl && !isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
-      if (/\.m3u8(\?|#|$)/i.test(wState.fallbackUrl)) {
-        const trmsProxyHls = buildTrmsProxyHlsUrl(wState.fallbackUrl);
-        if (trmsProxyHls) {
-          steps.push({ engine: "hls-trms", url: trmsProxyHls, copyUrl: wState.fallbackUrl });
+      if (!preferFallbackOnly && /\.m3u8(\?|#|$)/i.test(wState.fallbackUrl)) {
+        const workerProxyHls = buildStreamWorkerProxyHlsUrl(
+          wState.fallbackUrl,
+          isPinnedWorker ? pinnedWorkerIdx : -1,
+        );
+        if (workerProxyHls) {
+          steps.push({
+            engine: "hls-worker",
+            url: workerProxyHls,
+            copyUrl: workerProxyHls,
+            resumeTime: resumeAtSec,
+            lockWorker: isPinnedWorker,
+          });
         }
-      } else if (/\.mp4(\?|#|$)/i.test(wState.fallbackUrl)) {
-        const trmsProxyMp4 = buildTrmsProxyMp4Url(wState.fallbackUrl);
-        if (trmsProxyMp4) {
-          steps.push({ engine: "native-direct", url: trmsProxyMp4, copyUrl: wState.fallbackUrl });
+      } else if (!preferFallbackOnly && /\.mp4(\?|#|$)/i.test(wState.fallbackUrl)) {
+        const workerProxyMp4 = buildStreamWorkerSegUrl(
+          wState.fallbackUrl,
+          isPinnedWorker ? pinnedWorkerIdx : -1,
+        );
+        if (workerProxyMp4) {
+          steps.push({ engine: "native-direct", url: workerProxyMp4, copyUrl: workerProxyMp4 });
         }
       }
       steps.push(...buildWatchGenericSteps(wState.fallbackUrl));
@@ -7053,6 +7145,18 @@ function initWatchPage() {
       }
       if (btn.dataset.setQuality !== undefined) {
         applyQuality(btn.dataset.setQuality);
+        return;
+      }
+      if (btn.dataset.setServer !== undefined) {
+        const nextMode = String(btn.dataset.setServer || "auto");
+        wState.serverMode = nextMode;
+        const curSec =
+          Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 1
+            ? dom.video.currentTime
+            : -1;
+        closeSettingsMenu();
+        showToast(`Stream Server: ${getServerLabel()}`);
+        startLecturePlayback(true, curSec);
         return;
       }
       if (btn.dataset.setSleep !== undefined) {
