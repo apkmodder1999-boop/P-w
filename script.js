@@ -8,7 +8,7 @@ const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
-const STREAM_URL_API = `${API_BASE}/url1/stream-url`;
+const STREAM_URL_API = `${API_BASE}/url1`;
 // Primary Cloudflare Worker pool for Bunny CDN / Testwave HLS streams (rotates on failure)
 const BUNNY_CDN_WORKERS = [
   "https://cdn.lrnt1.workers.dev",
@@ -23,6 +23,7 @@ const STREAM_PROXY_HOSTS = [
   "https://stream.lrnt2.workers.dev",
   "https://stream.lrnt3.workers.dev",
   "https://stream.lrnt4.workers.dev",
+  "https://stream.lrnt5.workers.dev",
 ];
 const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
 // Primary HLS streaming worker pool (decodes playlists, fixes video/mp2t & CORS/Range)
@@ -2471,7 +2472,7 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
   const params = new URLSearchParams();
   if (batchId) params.set("batchId", batchId);
   if (subjectId) params.set("subjectId", subjectId);
-  if (lectureId) params.set("lectureId", lectureId);
+  if (lectureId) params.set("childId", lectureId);
 
   const url = `${STREAM_URL_API}?${params.toString()}`;
   const controller = new AbortController();
@@ -2523,8 +2524,9 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
           rawText,
         );
       }
-      const rawStreamUrl = normalizeStreamUrl(
-        data.rawTestwaveUrl ||
+      let rawStreamUrl = normalizeStreamUrl(
+        data.signedUrl ||
+          data.rawTestwaveUrl ||
           data.bunnyStreamUrl ||
           data.actualStreamUrl ||
           data.streamUrl ||
@@ -2532,6 +2534,7 @@ async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 
           data.data?.url ||
           "",
       );
+      rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
       if (!rawStreamUrl) {
         throw makeApiError(
           data.error || data.message || "Stream resolver returned no stream URL",
@@ -5366,6 +5369,7 @@ function initWatchPage() {
     stageErrorMessage: document.getElementById("stageErrorMessage"),
     retryStreamBtn: document.getElementById("retryStreamBtn"),
     copyErrorUrlBtn: document.getElementById("copyErrorUrlBtn"),
+    openSignApiBtn: document.getElementById("openSignApiBtn"),
     settingsMenuBackdrop: document.getElementById("settingsMenuBackdrop"),
     settingsMenuCard: document.getElementById("settingsMenuCard"),
     currentTimeLabel: document.getElementById("currentTimeLabel"),
@@ -5499,7 +5503,11 @@ function initWatchPage() {
 
   function showTopDownloadBtn(activeUrl) {
     if (!dom.topDownloadBtn) return;
-    const href = buildLectureDownloaderUrl(activeUrl);
+    const primarySub = wState.hexSubjectId || wState.subjectId;
+    const workerMasterUrl = (wState.batchId && wState.lectureId && primarySub)
+      ? buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId)
+      : (activeUrl || "");
+    const href = buildLectureDownloaderUrl(workerMasterUrl);
     if (!href) {
       hideTopDownloadBtn();
       return;
@@ -5526,6 +5534,15 @@ function initWatchPage() {
     if (dom.copyErrorUrlBtn) {
       dom.copyErrorUrlBtn.style.display = printableCopy ? "inline-flex" : "none";
       dom.copyErrorUrlBtn.dataset.url = printableCopy;
+    }
+    if (dom.openSignApiBtn) {
+      if (wState.batchId && wState.lectureId) {
+        const signApiUrl = `https://apipw.cc.cd/url1?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
+        dom.openSignApiBtn.href = signApiUrl;
+        dom.openSignApiBtn.style.display = "inline-flex";
+      } else {
+        dom.openSignApiBtn.style.display = "none";
+      }
     }
     if (dom.stageError) dom.stageError.style.display = "flex";
   }
@@ -5639,10 +5656,16 @@ function initWatchPage() {
           setLectureTitle(resolvedTitle);
         }
 
-        const injected =
-          resolved.isTestwaveOrBunny || isBunnyOrTestwaveUrl(resolved.rawStreamUrl)
-            ? buildBunnyPlaybackSteps(resolved.rawStreamUrl)
-            : buildWatchGenericSteps(resolved.rawStreamUrl);
+        const injected = [];
+        if (resolved.isTestwaveOrBunny || isBunnyOrTestwaveUrl(resolved.rawStreamUrl)) {
+          injected.push(...buildBunnyPlaybackSteps(resolved.rawStreamUrl));
+        } else {
+          for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
+            const proxied = buildStreamProxyUrl(resolved.rawStreamUrl, i);
+            injected.push(...buildWatchGenericSteps(proxied));
+          }
+          injected.push(...buildWatchGenericSteps(resolved.rawStreamUrl));
+        }
         if (injected.length > 0) {
           wState.steps.splice(stepIndex + 1, 0, ...injected);
         }
@@ -6887,98 +6910,35 @@ function initWatchPage() {
     wState.lastApiError = "";
     const steps = [];
     const preferFallbackOnly = wState.serverMode === "fallback";
-    const pinnedWorkerIdx =
-      wState.serverMode !== "auto" && wState.serverMode !== "fallback"
-        ? Number(wState.serverMode)
-        : -1;
-    const isPinnedWorker =
-      Number.isFinite(pinnedWorkerIdx) &&
-      pinnedWorkerIdx >= 0 &&
-      pinnedWorkerIdx < STREAM_WORKERS.length;
 
+    // PRIMARY: Use sign URL API (stream-url-api -> https://apipw.cc.cd/url1)
+    if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
+      steps.push({
+        engine: "stream-url-api",
+        batchId: wState.batchId,
+        subjectId: wState.hexSubjectId || wState.subjectId,
+        lectureId: wState.lectureId,
+      });
+    }
+
+    // FALLBACK: 1.lrntX.workers.dev master workers
     if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
       const primarySub = wState.hexSubjectId || wState.subjectId;
       if (primarySub) {
-        const primaryWorkerUrl = buildStreamWorkerMasterUrl(
-          wState.batchId,
-          primarySub,
-          wState.lectureId,
-          "",
-          isPinnedWorker ? pinnedWorkerIdx : -1,
-        );
+        const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId);
         steps.push({
           engine: "hls-worker",
-          url: primaryWorkerUrl,
-          copyUrl: primaryWorkerUrl,
+          url: workerUrl,
+          copyUrl: workerUrl,
           resumeTime: resumeAtSec,
-          lockWorker: isPinnedWorker,
-        });
-        if (wState.videoId) {
-          const withVidUrl = buildStreamWorkerMasterUrl(
-            wState.batchId,
-            primarySub,
-            wState.lectureId,
-            wState.videoId,
-            isPinnedWorker ? pinnedWorkerIdx : -1,
-          );
-          steps.push({
-            engine: "hls-worker",
-            url: withVidUrl,
-            copyUrl: withVidUrl,
-            resumeTime: resumeAtSec,
-            lockWorker: isPinnedWorker,
-          });
-        }
-      }
-      if (wState.subjectId && wState.subjectId !== primarySub) {
-        const rawSubUrl = buildStreamWorkerMasterUrl(
-          wState.batchId,
-          wState.subjectId,
-          wState.lectureId,
-          "",
-          isPinnedWorker ? pinnedWorkerIdx : -1,
-        );
-        steps.push({
-          engine: "hls-worker",
-          url: rawSubUrl,
-          copyUrl: rawSubUrl,
-          resumeTime: resumeAtSec,
-          lockWorker: isPinnedWorker,
         });
       }
     }
 
-    // Fallback servers: Bunny/Testwave CDN workers, stream-url API, generic HLS/Shaka/Native
     if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
       steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl));
     }
-    if (wState.batchId && wState.lectureId) {
-      steps.push({ engine: "stream-url-api" });
-    }
     if (wState.fallbackUrl && !isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
-      if (!preferFallbackOnly && /\.m3u8(\?|#|$)/i.test(wState.fallbackUrl)) {
-        const workerProxyHls = buildStreamWorkerProxyHlsUrl(
-          wState.fallbackUrl,
-          isPinnedWorker ? pinnedWorkerIdx : -1,
-        );
-        if (workerProxyHls) {
-          steps.push({
-            engine: "hls-worker",
-            url: workerProxyHls,
-            copyUrl: workerProxyHls,
-            resumeTime: resumeAtSec,
-            lockWorker: isPinnedWorker,
-          });
-        }
-      } else if (!preferFallbackOnly && /\.mp4(\?|#|$)/i.test(wState.fallbackUrl)) {
-        const workerProxyMp4 = buildStreamWorkerSegUrl(
-          wState.fallbackUrl,
-          isPinnedWorker ? pinnedWorkerIdx : -1,
-        );
-        if (workerProxyMp4) {
-          steps.push({ engine: "native-direct", url: workerProxyMp4, copyUrl: workerProxyMp4 });
-        }
-      }
       steps.push(...buildWatchGenericSteps(wState.fallbackUrl));
     }
     wState.steps = steps;

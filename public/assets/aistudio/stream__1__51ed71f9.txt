@@ -1,0 +1,746 @@
+// DashStream Studio - single-file Cloudflare Worker (paste into Workers dashboard > Edit code)
+// Routes:  /                      -> HTML player (Shaka / hls.js, quality selector, ClearKey auto-discovery)
+//          /api/stream-proxy?url= -> CORS proxy with CloudFront signed-query passthrough
+//          /api/health
+
+function isDisallowedHost(hostname) {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '::' ||
+    lower === '0.0.0.0' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(lower) || /^fe80:/.test(lower) || /^::ffff:/.test(lower)) {
+    return true;
+  }
+  if (/^127\./.test(lower) || /^10\./.test(lower) || /^192\.168\./.test(lower) || /^169\.254\./.test(lower)) {
+    return true;
+  }
+  const match172 = lower.match(/^172\.(\d+)\./);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function appendUpstreamQuery(resolvedUrl, baseQuery) {
+  if (!baseQuery) return resolvedUrl;
+  const cleanQuery = baseQuery.startsWith('?') ? baseQuery.slice(1) : baseQuery;
+  if (!cleanQuery) return resolvedUrl;
+  if (
+    resolvedUrl.includes('Signature=') ||
+    resolvedUrl.includes('Policy=') ||
+    resolvedUrl.includes(cleanQuery)
+  ) {
+    return resolvedUrl;
+  }
+  return `${resolvedUrl}${resolvedUrl.includes('?') ? '&' : '?'}${cleanQuery}`;
+}
+
+function rewriteM3u8Playlist(content, upstreamUrl) {
+  const baseQuery = upstreamUrl.search;
+  const upstreamHost = upstreamUrl.host;
+
+  const resolveUri = (rawUri) => {
+    const trimmed = rawUri.trim();
+    if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+      return trimmed;
+    }
+    try {
+      const resolved = new URL(trimmed, upstreamUrl.toString());
+      if (resolved.host === upstreamHost && baseQuery) {
+        return appendUpstreamQuery(resolved.toString(), baseQuery);
+      }
+      return resolved.toString();
+    } catch {
+      return trimmed;
+    }
+  };
+
+  return content
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        if (trimmed.includes('URI="')) {
+          return line.replace(/URI="([^"]+)"/g, (_m, uri) => `URI="${resolveUri(uri)}"`);
+        }
+        return line;
+      }
+      return resolveUri(trimmed);
+    })
+    .join('\n');
+}
+
+function rewriteMpdManifest(content, upstreamUrl) {
+  const basePath = `${upstreamUrl.origin}${upstreamUrl.pathname}`;
+  const dirUrl = basePath.slice(0, basePath.lastIndexOf('/') + 1);
+  if (/<BaseURL\b/i.test(content)) return content;
+  return content.replace(/(<MPD\b[^>]*>)/i, `$1<BaseURL>${dirUrl}</BaseURL>`);
+}
+
+const CORS_BASE = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Range, Content-Type',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+};
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_BASE },
+  });
+}
+
+async function handleStreamProxy(request, url) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_BASE });
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return json({ error: 'Method not allowed' }, 405);
+  }
+
+  const rawTarget = (url.searchParams.get('url') || '').trim();
+  if (!rawTarget) return json({ error: 'Missing url query parameter' }, 400);
+
+  let target;
+  try {
+    target = new URL(rawTarget);
+  } catch {
+    return json({ error: 'Invalid target URL' }, 400);
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return json({ error: 'Only http and https URLs are supported' }, 400);
+  }
+  if (isDisallowedHost(target.hostname)) {
+    return json({ error: 'Target host is not permitted' }, 403);
+  }
+  if (target.host === url.host) {
+    return json({ error: 'Target host is not permitted' }, 403);
+  }
+
+  const upstreamHeaders = new Headers({ Accept: '*/*' });
+  const range = request.headers.get('range');
+  if (range) upstreamHeaders.set('Range', range);
+
+  let upstream;
+  try {
+    upstream = await fetch(target.toString(), {
+      method: request.method,
+      headers: upstreamHeaders,
+      redirect: 'follow',
+      cf: { cacheTtl: 0, cacheEverything: false },
+    });
+  } catch (err) {
+    return json({ error: err && err.message ? err.message : 'Upstream fetch failed' }, 502);
+  }
+
+  const out = new Headers(CORS_BASE);
+  out.set('Cache-Control', 'no-store');
+  for (const h of ['accept-ranges', 'content-range']) {
+    const v = upstream.headers.get(h);
+    if (v) out.set(h, v);
+  }
+
+  const lowerPath = target.pathname.toLowerCase();
+  const upstreamType = upstream.headers.get('content-type') || '';
+  const upstreamLength = upstream.headers.get('content-length');
+  const encoded = upstream.headers.get('content-encoding');
+
+  if (request.method === 'HEAD') {
+    if (upstreamType) out.set('Content-Type', upstreamType);
+    if (upstreamLength && !encoded) out.set('Content-Length', upstreamLength);
+    return new Response(null, { status: upstream.status, headers: out });
+  }
+
+  const looksManifest =
+    lowerPath.endsWith('.m3u8') ||
+    upstreamType.includes('mpegurl') ||
+    lowerPath.endsWith('.mpd') ||
+    upstreamType.includes('dash+xml');
+
+  if (upstream.ok && looksManifest) {
+    const rawText = await upstream.text();
+    let output = rawText;
+    if (lowerPath.endsWith('.m3u8') || rawText.trimStart().startsWith('#EXTM3U')) {
+      output = rewriteM3u8Playlist(rawText, target);
+      out.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+    } else if (lowerPath.endsWith('.mpd') || rawText.includes('<MPD')) {
+      output = rewriteMpdManifest(rawText, target);
+      out.set('Content-Type', 'application/dash+xml; charset=utf-8');
+    } else if (upstreamType) {
+      out.set('Content-Type', upstreamType);
+    }
+    return new Response(output, { status: upstream.status, headers: out });
+  }
+
+  if (upstreamType) out.set('Content-Type', upstreamType);
+  if (upstreamLength && !encoded) out.set('Content-Length', upstreamLength);
+
+  return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
+const PLAYER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shaka Player CloudFront MPD &amp; HLS Stream Player</title>
+  <!-- Shaka Player, dash.js & hls.js CDN libraries -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/shaka-player@latest/dist/controls.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/shaka-player@latest/dist/shaka-player.ui.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <script src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>
+  <style>
+    :root {
+      --bg: #090d16;
+      --surface: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #0284c7;
+      --accent-hover: #0369a1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      padding: 24px;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    header {
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 { font-size: 1.25rem; font-weight: 600; }
+    .subtitle { font-size: 0.875rem; color: var(--muted); }
+    form.player-form {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .field-group { margin-bottom: 14px; }
+    label {
+      display: block;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+    input[type="url"], input[type="text"], select {
+      width: 100%;
+      padding: 10px 12px;
+      background: #030712;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8125rem;
+    }
+    input:focus, select:focus {
+      outline: 2px solid var(--accent);
+      border-color: transparent;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .controls-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-top: 8px;
+    }
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8125rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 10px 18px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .video-shell {
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      position: relative;
+      aspect-ratio: 16 / 9;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .status-bar {
+      margin-top: 12px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.75rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Shaka Player — CloudFront MPD / HLS HTML Form Player</h1>
+        <p class="subtitle">Plays signed MPEG-DASH (.mpd) and HLS (.m3u8) URLs with Shaka Player, query token forwarding &amp; auto ClearKey discovery</p>
+      </div>
+    </header>
+
+    <form id="streamForm" class="player-form">
+      <div class="field-group">
+        <label for="streamUrl">Stream Manifest URL (.mpd, .m3u8, .mp4)</label>
+        <input
+          id="streamUrl"
+          name="streamUrl"
+          type="url"
+          required
+          placeholder="https://.../master.mpd?Signature=...&Key-Pair-Id=...&Policy=..."
+          value="__URL__"
+        />
+      </div>
+
+      <div class="row">
+        <div>
+          <label for="engineSelect">Player Engine</label>
+          <select id="engineSelect" name="engineSelect">
+            <option value="shaka" selected>Shaka Player (Auto ClearKey + Fallback)</option>
+            <option value="hls-bridge">CloudFront HLS Software Decrypter (hls.js)</option>
+            <option value="dashjs">dash.js Engine</option>
+          </select>
+        </div>
+        <div>
+          <label for="clearKey">ClearKey DRM (hex keyId:key — auto-detected if blank)</label>
+          <input
+            id="clearKey"
+            name="clearKey"
+            type="text"
+            placeholder="Auto-discovers hls/enc.key or enter kid:key"
+            value="__CK__"
+          />
+        </div>
+        <div>
+          <label for="qualitySelect">Video Quality</label>
+          <select id="qualitySelect" name="qualitySelect">
+            <option value="auto">Auto (adaptive)</option>
+          </select>
+        </div>
+        <div>
+          <label for="playbackRate">Playback Speed</label>
+          <select id="playbackRate" name="playbackRate">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x (Normal)</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <label class="checkbox-label">
+          <input type="checkbox" id="passthroughQuery" __PT__ />
+          Forward manifest query params (Signature, Key-Pair-Id, Policy) &amp; auto-discover bucket key
+        </label>
+        <button type="submit" class="btn">Load &amp; Play in Shaka Player</button>
+      </div>
+    </form>
+
+    <div class="video-shell">
+      <video id="videoPlayer" controls autoplay playsinline preload="auto"></video>
+    </div>
+
+    <div class="status-bar">
+      <span id="statusText">Ready to load stream.</span>
+      <span id="streamMeta">Engine: Shaka Player</span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      if (window.shaka && shaka.polyfill) {
+        shaka.polyfill.installAll();
+      }
+
+      const form = document.getElementById('streamForm');
+      const urlInput = document.getElementById('streamUrl');
+      const engineSelect = document.getElementById('engineSelect');
+      const clearKeyInput = document.getElementById('clearKey');
+      const qualitySelect = document.getElementById('qualitySelect');
+      const passthroughCheckbox = document.getElementById('passthroughQuery');
+      const rateSelect = document.getElementById('playbackRate');
+      const video = document.getElementById('videoPlayer');
+      const statusText = document.getElementById('statusText');
+      const streamMeta = document.getElementById('streamMeta');
+
+      let shakaPlayer = null;
+      let hlsPlayer = null;
+      let dashPlayer = null;
+
+      function bufToHex(buf) {
+        const b = new Uint8Array(buf);
+        let s = '';
+        for (let i = 0; i < b.length; i++) s += b[i].toString(16).padStart(2, '0');
+        return s;
+      }
+
+      function appendQueryToSegment(url, query) {
+        if (!url || !query) return url;
+        const clean = query.startsWith('?') ? query.slice(1) : query;
+        if (!clean || url.includes('Signature=') || url.includes(clean)) return url;
+        return url + (url.includes('?') ? '&' : '?') + clean;
+      }
+
+      const isHttpOrigin = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      function buildProxyUrl(targetUrl) {
+        if (!targetUrl || targetUrl.includes('/api/stream-proxy?url=')) return targetUrl;
+        return window.location.origin + '/api/stream-proxy?url=' + encodeURIComponent(targetUrl);
+      }
+      function unwrapProxyUrl(maybeProxy) {
+        if (!maybeProxy || !maybeProxy.includes('/api/stream-proxy?')) return maybeProxy;
+        try {
+          const u = new URL(maybeProxy, window.location.href);
+          return u.searchParams.get('url') || maybeProxy;
+        } catch (e) {
+          return maybeProxy;
+        }
+      }
+
+      let qualityApply = null;
+      function resetQualities() {
+        qualitySelect.innerHTML = '<option value="auto">Auto (adaptive)</option>';
+        qualitySelect.value = 'auto';
+        qualityApply = null;
+      }
+      function setQualities(items, apply) {
+        resetQualities();
+        items.forEach(function (it) {
+          const o = document.createElement('option');
+          o.value = it.value;
+          o.textContent = it.label;
+          qualitySelect.appendChild(o);
+        });
+        qualityApply = apply;
+      }
+      qualitySelect.addEventListener('change', function () {
+        if (qualityApply) qualityApply(qualitySelect.value);
+      });
+      function kbps(bw) { return bw ? ' (' + Math.round(bw / 1000) + ' kbps)' : ''; }
+      function shakaQualities() {
+        if (!shakaPlayer) return;
+        const seen = {};
+        const items = [];
+        shakaPlayer.getVariantTracks()
+          .filter(function (t) { return t.height; })
+          .sort(function (a, b) { return (b.height - a.height) || (b.bandwidth - a.bandwidth); })
+          .forEach(function (t) {
+            if (seen[t.height]) return;
+            seen[t.height] = 1;
+            items.push({ value: String(t.height), label: t.height + 'p' + kbps(t.bandwidth) });
+          });
+        setQualities(items, function (v) {
+          if (!shakaPlayer) return;
+          if (v === 'auto') { shakaPlayer.configure({ abr: { enabled: true } }); return; }
+          const h = parseInt(v, 10);
+          const cands = shakaPlayer.getVariantTracks()
+            .filter(function (t) { return t.height === h; })
+            .sort(function (a, b) { return b.bandwidth - a.bandwidth; });
+          if (cands[0]) {
+            shakaPlayer.configure({ abr: { enabled: false } });
+            shakaPlayer.selectVariantTrack(cands[0], true);
+          }
+        });
+      }
+      function hlsQualities() {
+        if (!hlsPlayer) return;
+        const items = hlsPlayer.levels
+          .map(function (l, i) { return { i: i, h: l.height || 0, bw: l.bitrate || 0 }; })
+          .sort(function (a, b) { return (b.h - a.h) || (b.bw - a.bw); })
+          .map(function (l) {
+            return { value: String(l.i), label: (l.h ? l.h + 'p' : 'Level ' + l.i) + kbps(l.bw) };
+          });
+        setQualities(items, function (v) {
+          if (!hlsPlayer) return;
+          hlsPlayer.currentLevel = v === 'auto' ? -1 : parseInt(v, 10);
+        });
+      }
+
+      async function destroyPlayers() {
+        resetQualities();
+        if (shakaPlayer) {
+          try { await shakaPlayer.destroy(); } catch (e) {}
+          shakaPlayer = null;
+        }
+        if (hlsPlayer) {
+          try { hlsPlayer.destroy(); } catch (e) {}
+          hlsPlayer = null;
+        }
+        if (dashPlayer) {
+          try { dashPlayer.reset(); } catch (e) {}
+          dashPlayer = null;
+        }
+      }
+
+      function startHlsFallback(baseDirUrl, queryString, forwardQuery, useProxy) {
+        const hlsUrl = appendQueryToSegment(baseDirUrl + 'master.m3u8', forwardQuery ? queryString : '');
+        const keyUrl = appendQueryToSegment(baseDirUrl + 'hls/enc.key', forwardQuery ? queryString : '');
+        statusText.textContent = useProxy
+          ? 'Playing via CloudFront HLS + Server CORS Proxy...'
+          : 'Playing via CloudFront HLS + Software AES-128 Decrypter...';
+        streamMeta.textContent = useProxy
+          ? 'Engine: Software AES-128 Bridge (CORS Proxy)'
+          : 'Engine: Software AES-128 Bridge';
+
+        if (window.Hls && Hls.isSupported()) {
+          let retriedProxy = useProxy;
+          hlsPlayer = new Hls({
+            enableSoftwareAES: true,
+            xhrSetup: function (xhr, rawUrl) {
+              const url = unwrapProxyUrl(rawUrl);
+              let finalUpstream = url;
+              if (url.includes('get-hls-key') || url.includes('enc.key')) {
+                finalUpstream = keyUrl;
+              } else if (forwardQuery) {
+                finalUpstream = appendQueryToSegment(url, queryString);
+              }
+              const transportUrl = useProxy ? buildProxyUrl(finalUpstream) : finalUpstream;
+              if (transportUrl !== rawUrl) {
+                xhr.open('GET', transportUrl, true);
+              }
+            }
+          });
+          hlsPlayer.loadSource(useProxy ? buildProxyUrl(hlsUrl) : hlsUrl);
+          hlsPlayer.attachMedia(video);
+          hlsPlayer.on(Hls.Events.MANIFEST_PARSED, function () {
+            hlsQualities();
+            statusText.textContent = 'Stream playing (Software AES-128 Decrypted).';
+            video.play().catch(function () {
+              video.muted = true;
+              video.play().catch(function () {});
+            });
+          });
+          hlsPlayer.on(Hls.Events.ERROR, function (_ev, data) {
+            if (data.fatal && !retriedProxy && data.type === Hls.ErrorTypes.NETWORK_ERROR && isHttpOrigin) {
+              retriedProxy = true;
+              try { hlsPlayer.destroy(); } catch (e) {}
+              hlsPlayer = null;
+              startHlsFallback(baseDirUrl, queryString, forwardQuery, true);
+            }
+          });
+        }
+      }
+
+      async function loadStream(e) {
+        if (e) e.preventDefault();
+        const rawUrl = urlInput.value.trim();
+        if (!rawUrl) return;
+
+        await destroyPlayers();
+
+        let queryString = '';
+        let baseDirUrl = '';
+        try {
+          const parsed = new URL(rawUrl);
+          queryString = parsed.search;
+          const base = parsed.origin + parsed.pathname;
+          baseDirUrl = base.slice(0, base.lastIndexOf('/') + 1);
+        } catch (err) {
+          statusText.textContent = 'Invalid URL syntax.';
+          return;
+        }
+
+        const forwardQuery = passthroughCheckbox.checked && queryString.length > 1;
+        const mode = engineSelect.value;
+
+        let useProxy = false;
+        async function fetchWithCorsFallback(url) {
+          if (!useProxy) {
+            try {
+              const r = await fetch(url);
+              if (r.ok) return r;
+            } catch (err) {}
+          }
+          if (isHttpOrigin) {
+            const pr = await fetch(buildProxyUrl(url));
+            if (pr.ok) {
+              useProxy = true;
+              return pr;
+            }
+          }
+          return null;
+        }
+
+        if (mode === 'hls-bridge') {
+          try {
+            const probe = await fetch(appendQueryToSegment(baseDirUrl + 'master.m3u8', queryString), { method: 'HEAD' });
+            if (!probe.ok && isHttpOrigin) useProxy = true;
+          } catch (err) {
+            if (isHttpOrigin) useProxy = true;
+          }
+          startHlsFallback(baseDirUrl, queryString, forwardQuery, useProxy);
+          return;
+        }
+
+        let kidHex = '';
+        let keyHex = '';
+        let userEnteredClearKey = false;
+        let companionHlsReady = false;
+        const ckVal = clearKeyInput.value.trim();
+        if (ckVal.includes(':')) {
+          const parts = ckVal.split(':');
+          kidHex = parts[0].replace(/-/g, '').trim().toLowerCase();
+          keyHex = parts[1].replace(/-/g, '').trim().toLowerCase();
+          userEnteredClearKey = true;
+        } else if (rawUrl.toLowerCase().includes('.mpd')) {
+          try {
+            statusText.textContent = 'Inspecting MPD manifest & probing CloudFront key...';
+            const mpdResp = await fetchWithCorsFallback(rawUrl);
+            if (mpdResp && mpdResp.ok) {
+              const xml = await mpdResp.text();
+              const m = xml.match(/cenc:default_KID="([^"]+)"/i);
+              if (m) kidHex = m[1].replace(/-/g, '').toLowerCase();
+            }
+            if (kidHex) {
+              const keyResp = await fetchWithCorsFallback(appendQueryToSegment(baseDirUrl + 'hls/enc.key', queryString));
+              if (keyResp && keyResp.ok) {
+                const buf = await keyResp.arrayBuffer();
+                if (buf.byteLength === 16) {
+                  keyHex = bufToHex(buf);
+                  companionHlsReady = true;
+                }
+              }
+            }
+          } catch (err) {}
+        }
+
+        if (kidHex && companionHlsReady && !userEnteredClearKey) {
+          startHlsFallback(baseDirUrl, queryString, forwardQuery, useProxy);
+          return;
+        }
+
+        if (mode === 'shaka' && window.shaka) {
+          try {
+            statusText.textContent = 'Initializing Shaka Player...';
+            streamMeta.textContent = 'Engine: Shaka Player | Query Filter: ' + (forwardQuery ? 'ON' : 'OFF');
+            shakaPlayer = new shaka.Player();
+            await shakaPlayer.attach(video);
+
+            shakaPlayer.getNetworkingEngine().registerRequestFilter(function (type, request) {
+              request.uris = request.uris.map(function (rawU) {
+                const u = unwrapProxyUrl(rawU);
+                let modified = u;
+                if (u.includes('get-hls-key') || u.includes('enc.key')) {
+                  modified = appendQueryToSegment(baseDirUrl + 'hls/enc.key', forwardQuery ? queryString : '');
+                } else if (forwardQuery) {
+                  modified = appendQueryToSegment(u, queryString);
+                }
+                return useProxy ? buildProxyUrl(modified) : modified;
+              });
+            });
+
+            const drmConfig = {};
+            if (kidHex && keyHex && userEnteredClearKey) {
+              drmConfig.clearKeys = { [kidHex]: keyHex };
+            }
+            if (Object.keys(drmConfig).length > 0) {
+              shakaPlayer.configure({ drm: drmConfig });
+            }
+
+            await shakaPlayer.load(useProxy ? buildProxyUrl(rawUrl) : rawUrl);
+            shakaQualities();
+            statusText.textContent = 'Shaka Player initialized & playing (' + (kidHex && keyHex ? 'ClearKey Decrypted' : 'Ready') + ').';
+            video.play().catch(function () {
+              video.muted = true;
+              video.play().catch(function () {});
+            });
+          } catch (shakaErr) {
+            startHlsFallback(baseDirUrl, queryString, forwardQuery, useProxy || isHttpOrigin);
+          }
+        } else {
+          startHlsFallback(baseDirUrl, queryString, forwardQuery, useProxy || isHttpOrigin);
+        }
+      }
+
+      rateSelect.addEventListener('change', function () {
+        video.playbackRate = parseFloat(rateSelect.value) || 1;
+      });
+      engineSelect.addEventListener('change', loadStream);
+      form.addEventListener('submit', loadStream);
+      loadStream();
+    })();
+  </script>
+</body>
+</html>`;
+
+function attr(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function renderPlayer(url) {
+  const p = url.searchParams;
+  const pt = p.get('pt') === '0' ? '' : 'checked';
+  return PLAYER_HTML
+    .replace('__URL__', () => attr(p.get('url')))
+    .replace('__CK__', () => attr(p.get('ck')))
+    .replace('__PT__', () => pt);
+}
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/api/health') return json({ ok: true });
+    if (url.pathname === '/api/stream-proxy') return handleStreamProxy(request, url);
+
+    const headers = { 'Content-Type': 'text/html; charset=utf-8' };
+    return new Response(renderPlayer(url), { headers });
+  },
+};
