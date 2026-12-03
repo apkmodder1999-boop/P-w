@@ -1,5 +1,6 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
+import path from 'path';
+import fs from 'fs';
 
 async function startServer() {
   const app = express();
@@ -34,12 +35,25 @@ async function startServer() {
     }
   });
 
-  const vite = await createViteServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
-  });
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve('dist'));
 
-  app.use(vite.middlewares);
+  if (isProd) {
+    const distDir = path.resolve('dist');
+    app.use(express.static(distDir));
+    app.get('/watch.html', (_req, res) => {
+      res.sendFile(path.join(distDir, 'watch.html'));
+    });
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   app.listen(3000, '0.0.0.0', () => {
     console.log('Server running on http://0.0.0.0:3000');
