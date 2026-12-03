@@ -334,65 +334,6 @@
       </div>
     </div>
 
-    <!-- Player Choice Modal (Inbuilt Player vs External Redirect Player) -->
-    <div
-      id="playerChoiceModal"
-      class="modal-backdrop"
-      style="display: none"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="playerChoiceTitle"
-    >
-      <div class="player-choice-card">
-        <div class="modal-header">
-          <h3 id="playerChoiceTitle" class="modal-title">Choose Player</h3>
-          <button
-            id="closePlayerChoiceBtn"
-            class="modal-close-btn"
-            aria-label="Close Player Choice"
-            type="button"
-          >
-            ✕
-          </button>
-        </div>
-        <div class="player-choice-body">
-          <div id="playerChoiceLectureTitle" class="player-choice-lecture-title">Lecture Video</div>
-          <div id="playerChoiceDuration" class="player-choice-duration" style="display: none"></div>
-          <div class="player-choice-actions">
-            <button id="chooseInbuiltPlayerBtn" class="player-choice-option is-primary" type="button">
-              <span class="player-choice-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                  <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                </svg>
-              </span>
-              <span class="player-choice-copy">
-                <span class="player-choice-label">Inbuilt Player</span>
-                <span class="player-choice-sub">Play here with slides, timeline &amp; notes</span>
-              </span>
-              <svg class="player-choice-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <polyline points="9 18 15 12 9 6"></polyline>
-              </svg>
-            </button>
-            <button id="chooseExternalPlayerBtn" class="player-choice-option" type="button">
-              <span class="player-choice-icon">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </span>
-              <span class="player-choice-copy">
-                <span id="chooseExternalPlayerLabel" class="player-choice-label">External Player</span>
-                <span class="player-choice-sub">Open in redirect player</span>
-              </span>
-              <svg class="player-choice-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <polyline points="9 18 15 12 9 6"></polyline>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
 
     <script defer src="./script.js"></script>
   </body>

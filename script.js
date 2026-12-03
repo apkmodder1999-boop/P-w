@@ -3761,82 +3761,8 @@ window.playVideoDirect = async function (
     item,
   };
 
-  if (batchId && lectureId && el.playerChoiceModal) {
-    state.pendingPlayerChoice = ctx;
-    if (el.playerChoiceLectureTitle) {
-      el.playerChoiceLectureTitle.textContent = ctx.title;
-    }
-    if (el.playerChoiceDuration) {
-      if (duration) {
-        el.playerChoiceDuration.textContent = `Duration: ${duration}`;
-        el.playerChoiceDuration.style.display = "block";
-      } else {
-        el.playerChoiceDuration.style.display = "none";
-      }
-    }
-    if (el.chooseExternalPlayerBtn) el.chooseExternalPlayerBtn.disabled = false;
-    if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = false;
-    if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "External Player";
-    el.playerChoiceModal.style.display = "flex";
-
-    // Pre-warm subject metadata while user chooses player
-    resolveSubjectMeta(batchId, subjectId).catch(() => {});
-    return;
-  }
-
-  if (EXTERNAL_PLAYER_ENABLED && batchId && lectureId) {
-    await launchExternalLecturePlayer(ctx);
-    return;
-  }
-
   launchInbuiltLecturePlayer(ctx);
 };
-
-if (el.closePlayerChoiceBtn) {
-  el.closePlayerChoiceBtn.addEventListener("click", closePlayerChoiceModal);
-}
-
-if (el.playerChoiceModal) {
-  el.playerChoiceModal.addEventListener("click", (e) => {
-    if (e.target === el.playerChoiceModal) closePlayerChoiceModal();
-  });
-}
-
-if (el.chooseInbuiltPlayerBtn) {
-  el.chooseInbuiltPlayerBtn.addEventListener("click", () => {
-    const ctx = state.pendingPlayerChoice;
-    if (!ctx) return;
-    closePlayerChoiceModal();
-    launchInbuiltLecturePlayer(ctx);
-  });
-}
-
-if (el.chooseExternalPlayerBtn) {
-  el.chooseExternalPlayerBtn.addEventListener("click", async () => {
-    const ctx = state.pendingPlayerChoice;
-    if (!ctx) return;
-    el.chooseExternalPlayerBtn.disabled = true;
-    if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = true;
-    if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "Opening...";
-    try {
-      await launchExternalLecturePlayer(ctx);
-    } catch {
-      el.chooseExternalPlayerBtn.disabled = false;
-      if (el.chooseInbuiltPlayerBtn) el.chooseInbuiltPlayerBtn.disabled = false;
-      if (el.chooseExternalPlayerLabel) el.chooseExternalPlayerLabel.textContent = "External Player";
-    }
-  });
-}
-
-document.addEventListener("keydown", (e) => {
-  if (
-    e.key === "Escape" &&
-    el.playerChoiceModal &&
-    el.playerChoiceModal.style.display === "flex"
-  ) {
-    closePlayerChoiceModal();
-  }
-});
 
 // Quality change event (supports HLS multi-level, CloudFront renditions, Shaka, Dash.js)
 if (el.playerQualitySelect) {
