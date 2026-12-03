@@ -5,12 +5,19 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
-  // Server-side proxy for sign URL API to bypass browser CORS
+  // Server-side proxy for stream APIs (url1 and url2) to bypass browser CORS
   app.get('/api/resolve-stream', async (req, res) => {
     try {
-      const { batchId, subjectId, childId, lectureId } = req.query;
-      const targetId = childId || lectureId;
-      const targetUrl = `https://apipw.cc.cd/url1?batchId=${encodeURIComponent(batchId || '')}&subjectId=${encodeURIComponent(subjectId || '')}&childId=${encodeURIComponent(targetId || '')}`;
+      const { batchId, subjectId, childId, lectureId, scheduleId, api } = req.query;
+      const targetId = childId || lectureId || scheduleId;
+      const cleanBatch = String(batchId || '');
+      const cleanSubject = String(subjectId || '');
+      const cleanId = String(targetId || '');
+
+      const isApi2 = api === 'url2' || api === '2';
+      const targetUrl = isApi2
+        ? `https://apipw.cc.cd/url2/stream?batchId=${encodeURIComponent(cleanBatch)}&subjectId=${encodeURIComponent(cleanSubject)}&scheduleId=${encodeURIComponent(cleanId)}`
+        : `https://apipw.cc.cd/url1/stream?batchId=${encodeURIComponent(cleanBatch)}&subjectId=${encodeURIComponent(cleanSubject)}&childId=${encodeURIComponent(cleanId)}`;
       
       const upstream = await fetch(targetUrl, {
         headers: { Accept: 'application/json, text/plain, */*' },

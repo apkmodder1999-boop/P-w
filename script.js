@@ -7,9 +7,10 @@ const API_BASE = "https://apipw.cc.cd";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
-const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
-const STREAM_URL_API = `${API_BASE}/url1`;
-// Primary Cloudflare Worker pool for Bunny CDN / Testwave HLS streams (rotates on failure)
+const STREAM_URL1_API = `${API_BASE}/url1/stream`;
+const STREAM_URL2_API = `${API_BASE}/url2/stream`;
+const STREAM_URL_API = STREAM_URL1_API;
+// Primary Cloudflare Worker pool for CDN / docx / Testwave HLS streams (rotates on failure)
 const BUNNY_CDN_WORKERS = [
   "https://cdn.lrnt1.workers.dev",
   "https://cdn.lrnt2.workers.dev",
@@ -350,9 +351,19 @@ function hideUnplayableOverlay() {
 
 function isBunnyOrTestwaveUrl(url) {
   if (!url) return false;
-  return /bunny-cdn|testwave\.cc|b-cdn\.net|\.de5\.net|\.(docx|pdf)\?.*(Policy=|Signature=|Key-Pair-Id=)/i.test(
+  return /bunny-cdn|testwave\.cc|b-cdn\.net|\.de5\.net|qbg|\.(docx|pdf)(\?|#|$)/i.test(
     String(url),
   );
+}
+
+function unwrapBunnyTargetUrl(workerUrl) {
+  if (!workerUrl) return "";
+  try {
+    const u = new URL(workerUrl, window.location.href);
+    return u.searchParams.get("dnurl") || workerUrl;
+  } catch {
+    return workerUrl;
+  }
 }
 
 function getStreamWorkerIndexFromUrl(url) {
@@ -2008,16 +2019,21 @@ function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerInde
 }
 
 function buildBunnyPlaybackSteps(rawBunnyUrl) {
+  const steps = [];
   const workerIdx = pickInitialBunnyWorkerIndex();
-  const primaryWorkerUrl = buildBunnyWorkerUrl(rawBunnyUrl, workerIdx);
-  const steps = [
-    {
+  // HLS direct steps across all 5 cdn.lrntX.workers.dev mirrors
+  for (let offset = 0; offset < BUNNY_CDN_WORKERS.length; offset++) {
+    const idx = (workerIdx + offset) % BUNNY_CDN_WORKERS.length;
+    const workerUrl = buildBunnyWorkerUrl(rawBunnyUrl, idx);
+    steps.push({
       engine: "hls-direct",
-      url: primaryWorkerUrl,
-      copyUrl: primaryWorkerUrl,
+      url: workerUrl,
+      copyUrl: workerUrl,
+      workerIndex: idx,
+      isCdnWorker: true,
       longFragTimeout: true,
-    },
-  ];
+    });
+  }
   // Safari/iOS native HLS fallback across the worker pool
   for (let offset = 0; offset < BUNNY_CDN_WORKERS.length; offset++) {
     const idx = (workerIdx + offset) % BUNNY_CDN_WORKERS.length;
@@ -2026,6 +2042,8 @@ function buildBunnyPlaybackSteps(rawBunnyUrl) {
       engine: "native-direct",
       url: workerUrl,
       copyUrl: workerUrl,
+      workerIndex: idx,
+      isCdnWorker: true,
       longFragTimeout: true,
     });
   }
@@ -2468,112 +2486,151 @@ function buildExternalPlayerUrl({
   return `${EXTERNAL_PLAYER_BASE}?${parts.join("&")}`;
 }
 
-async function fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs = 25000) {
+async function fetchStreamUrlPayload(
+  batchId,
+  subjectId,
+  lectureId,
+  timeoutMs = 25000,
+  apiVersion = "url1",
+) {
+  const isApi2 = apiVersion === "url2" || apiVersion === 2;
+  const endpoint = isApi2 ? STREAM_URL2_API : STREAM_URL1_API;
+  const targetId = String(lectureId || "").trim();
+
   const params = new URLSearchParams();
   if (batchId) params.set("batchId", batchId);
   if (subjectId) params.set("subjectId", subjectId);
-  if (lectureId) params.set("childId", lectureId);
+  if (isApi2) {
+    if (targetId) params.set("scheduleId", targetId);
+  } else {
+    if (targetId) params.set("childId", targetId);
+  }
 
-  const url = `${STREAM_URL_API}?${params.toString()}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    try {
-      controller.abort("timeout");
-    } catch {
-      controller.abort();
-    }
-  }, timeoutMs);
+  const directUrl = `${endpoint}?${params.toString()}`;
+  const proxyUrl = `/api/resolve-stream?api=${isApi2 ? "url2" : "url1"}&${params.toString()}`;
 
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      mode: "cors",
-      credentials: "omit",
-      headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.8" },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const rawText = (await res.text()).trim();
-    const makeApiError = (message, rawBody = rawText) => {
-      const apiErr = new Error(message);
-      apiErr.httpStatus = res.status;
-      apiErr.rawApiResponse = rawBody || `HTTP ${res.status} ${res.statusText || ""}`.trim();
-      return apiErr;
-    };
-
-    if (!res.ok) {
-      throw makeApiError(rawText || `HTTP ${res.status}`);
-    }
-    if (!rawText) {
-      throw makeApiError("Stream resolver returned an empty response", `HTTP ${res.status} (empty body)`);
-    }
-
-    let data = null;
-    if (rawText.startsWith("{") || rawText.startsWith("[")) {
+  const fetchAttempt = async (targetEndpointUrl) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
       try {
-        data = JSON.parse(rawText);
+        controller.abort("timeout");
       } catch {
-        data = null;
+        controller.abort();
       }
-    }
+    }, timeoutMs);
 
-    if (data && typeof data === "object") {
-      if (data.success === false) {
-        throw makeApiError(
-          data.error || data.message || "Stream API returned unsuccessful response",
-          rawText,
-        );
+    try {
+      const res = await fetch(targetEndpointUrl, {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.8" },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const rawText = (await res.text()).trim();
+      const makeApiError = (message, rawBody = rawText) => {
+        const apiErr = new Error(message);
+        apiErr.httpStatus = res.status;
+        apiErr.rawApiResponse = rawBody || `HTTP ${res.status} ${res.statusText || ""}`.trim();
+        return apiErr;
+      };
+
+      if (!res.ok) {
+        throw makeApiError(rawText || `HTTP ${res.status}`);
       }
-      let rawStreamUrl = normalizeStreamUrl(
-        data.signedUrl ||
-          data.rawTestwaveUrl ||
-          data.bunnyStreamUrl ||
-          data.actualStreamUrl ||
-          data.streamUrl ||
-          data.url ||
-          data.data?.url ||
-          "",
-      );
-      rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
-      if (!rawStreamUrl) {
-        throw makeApiError(
-          data.error || data.message || "Stream resolver returned no stream URL",
-          rawText,
-        );
+      if (!rawText) {
+        throw makeApiError("Stream resolver returned an empty response", `HTTP ${res.status} (empty body)`);
       }
-      return {
-        rawStreamUrl,
-        streamType: data.streamType || "",
-        details: data.details || null,
-        isTestwaveOrBunny:
+
+      let data = null;
+      if (rawText.startsWith("{") || rawText.startsWith("[")) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
+
+      if (data && typeof data === "object") {
+        if (data.success === false) {
+          throw makeApiError(
+            data.error || data.message || "Stream API returned unsuccessful response",
+            rawText,
+          );
+        }
+        let rawStreamUrl = normalizeStreamUrl(
+          data.video_url ||
+            data.signedUrl ||
+            data.rawTestwaveUrl ||
+            data.bunnyStreamUrl ||
+            data.actualStreamUrl ||
+            data.streamUrl ||
+            data.stream_url ||
+            data.url ||
+            data.data?.url ||
+            data.data?.video_url ||
+            "",
+        );
+        if (rawStreamUrl && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
+          rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
+        }
+        if (!rawStreamUrl) {
+          throw makeApiError(
+            data.error || data.message || "Stream resolver returned no stream URL",
+            rawText,
+          );
+        }
+        const isCdn =
+          isApi2 ||
           Boolean(data.isTestwaveOrBunny) ||
           data.streamType === "testwave" ||
-          isBunnyOrTestwaveUrl(rawStreamUrl),
-      };
-    }
+          isBunnyOrTestwaveUrl(rawStreamUrl);
+        return {
+          rawStreamUrl,
+          streamType: data.streamType || (isCdn ? "cdn" : ""),
+          details: data.details || null,
+          isTestwaveOrBunny: isCdn,
+          apiVersion: isApi2 ? "url2" : "url1",
+        };
+      }
 
-    // Plain-text URL fallback
-    const plainUrl = normalizeStreamUrl(rawText);
-    if (!plainUrl) {
-      throw makeApiError("Stream resolver returned an invalid URL", rawText);
+      // Plain-text URL fallback
+      const plainUrl = normalizeStreamUrl(rawText);
+      if (!plainUrl) {
+        throw makeApiError("Stream resolver returned an invalid URL", rawText);
+      }
+      const isPlainCdn = isApi2 || isBunnyOrTestwaveUrl(plainUrl);
+      return {
+        rawStreamUrl: plainUrl,
+        streamType: isPlainCdn ? "cdn" : "",
+        details: null,
+        isTestwaveOrBunny: isPlainCdn,
+        apiVersion: isApi2 ? "url2" : "url1",
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
     }
-    return {
-      rawStreamUrl: plainUrl,
-      streamType: "",
-      details: null,
-      isTestwaveOrBunny: isBunnyOrTestwaveUrl(plainUrl),
-    };
-  } catch (err) {
-    clearTimeout(timer);
-    if (err && !err.rawApiResponse) {
-      err.rawApiResponse = err.message || String(err);
+  };
+
+  try {
+    return await fetchAttempt(directUrl);
+  } catch (directErr) {
+    // If running in browser and direct fetch failed, try server proxy fallback
+    try {
+      return await fetchAttempt(proxyUrl);
+    } catch {
+      if (directErr && !directErr.rawApiResponse) {
+        directErr.rawApiResponse = directErr.message || String(directErr);
+      }
+      throw directErr;
     }
-    throw err;
   }
 }
 
-function getStreamUrlCacheKey(batchId, subjectId, lectureId) {
-  return `${batchId || ""}::${subjectId || ""}::${lectureId || ""}`;
+function getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion = "url1") {
+  return `${apiVersion}::${batchId || ""}::${subjectId || ""}::${lectureId || ""}`;
 }
 
 function warmBunnyProxyPlaylist(rawBunnyUrl) {
@@ -2596,8 +2653,9 @@ function resolveAndFetchStreamUrl(
   lectureId,
   timeoutMs = 20000,
   forceRefresh = false,
+  apiVersion = "url1",
 ) {
-  const cacheKey = getStreamUrlCacheKey(batchId, subjectId, lectureId);
+  const cacheKey = getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion);
   if (!forceRefresh) {
     const cached = streamUrlCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < STREAM_URL_CACHE_TTL_MS) {
@@ -2611,10 +2669,10 @@ function resolveAndFetchStreamUrl(
     const hexSub = await resolveSubjectHexId(batchId, subjectId);
     let data;
     try {
-      data = await fetchStreamUrlPayload(batchId, hexSub, lectureId, timeoutMs);
+      data = await fetchStreamUrlPayload(batchId, hexSub, lectureId, timeoutMs, apiVersion);
     } catch (hexErr) {
       if (subjectId && subjectId !== hexSub) {
-        data = await fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs);
+        data = await fetchStreamUrlPayload(batchId, subjectId, lectureId, timeoutMs, apiVersion);
       } else {
         throw hexErr;
       }
@@ -5370,6 +5428,7 @@ function initWatchPage() {
     retryStreamBtn: document.getElementById("retryStreamBtn"),
     copyErrorUrlBtn: document.getElementById("copyErrorUrlBtn"),
     openSignApiBtn: document.getElementById("openSignApiBtn"),
+    openUrl2ApiBtn: document.getElementById("openUrl2ApiBtn"),
     settingsMenuBackdrop: document.getElementById("settingsMenuBackdrop"),
     settingsMenuCard: document.getElementById("settingsMenuCard"),
     currentTimeLabel: document.getElementById("currentTimeLabel"),
@@ -5537,11 +5596,20 @@ function initWatchPage() {
     }
     if (dom.openSignApiBtn) {
       if (wState.batchId && wState.lectureId) {
-        const signApiUrl = `https://apipw.cc.cd/url1?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
+        const signApiUrl = `https://apipw.cc.cd/url1/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
         dom.openSignApiBtn.href = signApiUrl;
         dom.openSignApiBtn.style.display = "inline-flex";
       } else {
         dom.openSignApiBtn.style.display = "none";
+      }
+    }
+    if (dom.openUrl2ApiBtn) {
+      if (wState.batchId && wState.lectureId) {
+        const url2ApiUrl = `https://apipw.cc.cd/url2/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&scheduleId=${encodeURIComponent(wState.lectureId)}`;
+        dom.openUrl2ApiBtn.href = url2ApiUrl;
+        dom.openUrl2ApiBtn.style.display = "inline-flex";
+      } else {
+        dom.openUrl2ApiBtn.style.display = "none";
       }
     }
     if (dom.stageError) dom.stageError.style.display = "flex";
@@ -5621,18 +5689,25 @@ function initWatchPage() {
     const step = wState.steps[stepIndex];
 
     hideTopDownloadBtn();
+    const isApi1Step = step.engine === "stream-url1-api" || step.engine === "stream-url-api";
+    const isApi2Step = step.engine === "stream-url2-api";
     showStageLoading(
-      step.engine === "stream-url-api" ? "Fetching stream URL..." : "Loading lecture stream...",
+      isApi1Step
+        ? "Fetching stream (URL 1)..."
+        : isApi2Step
+          ? "Fetching stream (URL 2)..."
+          : "Loading lecture stream...",
     );
     await destroyWatchPlayers();
     if (token !== wState.playToken) return;
 
-    if (step.engine === "stream-url-api") {
+    if (isApi1Step || isApi2Step) {
+      const apiVersion = isApi2Step ? "url2" : "url1";
       try {
         const hexSub = wState.hexSubjectId || wState.subjectId;
         let resolved;
         try {
-          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000);
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000, apiVersion);
         } catch (firstErr) {
           if (wState.subjectId && wState.subjectId !== hexSub) {
             resolved = await fetchStreamUrlPayload(
@@ -5640,6 +5715,7 @@ function initWatchPage() {
               wState.subjectId,
               wState.lectureId,
               20000,
+              apiVersion,
             );
           } else {
             throw firstErr;
@@ -5657,9 +5733,15 @@ function initWatchPage() {
         }
 
         const injected = [];
-        if (resolved.isTestwaveOrBunny || isBunnyOrTestwaveUrl(resolved.rawStreamUrl)) {
+        const isCdn =
+          resolved.isTestwaveOrBunny ||
+          isBunnyOrTestwaveUrl(resolved.rawStreamUrl) ||
+          isApi2Step;
+        if (isCdn) {
+          // Priority 2 / CDN stream: play with cdn.lrnt1-5.workers.dev
           injected.push(...buildBunnyPlaybackSteps(resolved.rawStreamUrl));
         } else {
+          // Priority 1 / Sign stream: play on first stream.lrntx.workers.dev (X=1..5)
           for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
             const proxied = buildStreamProxyUrl(resolved.rawStreamUrl, i);
             injected.push(...buildWatchGenericSteps(proxied));
@@ -6527,12 +6609,14 @@ function initWatchPage() {
   }
 
   function getServerLabel() {
-    if (wState.serverMode === "auto") return "Auto (1–5)";
+    if (wState.serverMode === "auto") return "Auto";
+    if (wState.serverMode === "url1") return "Priority 1 (Sign)";
+    if (wState.serverMode === "url2") return "Priority 2 (CDN)";
     if (wState.serverMode === "fallback") return "Fallback";
     const idx = Number(wState.serverMode);
     return Number.isFinite(idx) && idx >= 0 && idx < STREAM_WORKERS.length
       ? `Server ${idx + 1}`
-      : "Auto (1–5)";
+      : "Auto";
   }
 
   function renderSettingsMenu() {
@@ -6569,9 +6653,11 @@ function initWatchPage() {
 
     if (wState.settingsView === "server") {
       const serverOptions = [
-        { value: "auto", label: "Auto (Workers 1–5)" },
-        ...STREAM_WORKERS.map((_w, i) => ({ value: String(i), label: `Server ${i + 1} (1.lrnt${i + 1})` })),
-        { value: "fallback", label: "Fallback (CDN / API)" },
+        { value: "auto", label: "Auto (1: Sign / URL1 → 2: CDN / URL2 → 3: 1.lrnt1–5)" },
+        { value: "url1", label: "Priority 1: Sign Player (stream.lrnt1–5)" },
+        { value: "url2", label: "Priority 2: CDN Stream (cdn.lrnt1–5)" },
+        ...STREAM_WORKERS.map((_w, i) => ({ value: String(i), label: `Master Server ${i + 1} (1.lrnt${i + 1})` })),
+        { value: "fallback", label: "Fallback Direct Stream" },
       ];
       dom.settingsMenuCard.innerHTML = `
         <div class="settings-submenu-header">
@@ -6910,19 +6996,31 @@ function initWatchPage() {
     wState.lastApiError = "";
     const steps = [];
     const preferFallbackOnly = wState.serverMode === "fallback";
+    const forceUrl1 = wState.serverMode === "url1";
+    const forceUrl2 = wState.serverMode === "url2";
 
-    // PRIMARY: Use sign URL API (stream-url-api -> https://apipw.cc.cd/url1)
-    if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
+    // PRIORITY 1: Sign waala player on first stream.lrntx.workers.dev (API 1: url1/stream)
+    if (!preferFallbackOnly && !forceUrl2 && wState.batchId && wState.lectureId) {
       steps.push({
-        engine: "stream-url-api",
+        engine: "stream-url1-api",
         batchId: wState.batchId,
         subjectId: wState.hexSubjectId || wState.subjectId,
         lectureId: wState.lectureId,
       });
     }
 
-    // FALLBACK: 1.lrntX.workers.dev master workers
-    if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
+    // PRIORITY 2: 2nd API (url2/stream) with player cdn.lrntx.workers.dev
+    if (!preferFallbackOnly && !forceUrl1 && wState.batchId && wState.lectureId) {
+      steps.push({
+        engine: "stream-url2-api",
+        batchId: wState.batchId,
+        subjectId: wState.hexSubjectId || wState.subjectId,
+        lectureId: wState.lectureId,
+      });
+    }
+
+    // PRIORITY 3: 1.lrntx.workers.dev master workers (X = 1..5)
+    if (!preferFallbackOnly && !forceUrl1 && !forceUrl2 && wState.batchId && wState.lectureId) {
       const primarySub = wState.hexSubjectId || wState.subjectId;
       if (primarySub) {
         const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId);
