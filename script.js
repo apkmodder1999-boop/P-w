@@ -310,11 +310,29 @@ function apiGetCached(endpoint, timeoutMs = 20000, ttlMs = API_CACHE_TTL_MS) {
   return req;
 }
 
+function isValidStreamUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const s = rawUrl.trim();
+  if (s.length < 8) return false;
+  if (/<[a-z!/]/i.test(s) || /<!doctype/i.test(s) || s.includes("<html") || s.includes("</")) return false;
+  if (!/^https?:\/\//i.test(s) && !s.startsWith("/")) return false;
+  try {
+    const parsed = new URL(s.startsWith("/") ? `https://dummy.com${s}` : s);
+    return Boolean(parsed.hostname && parsed.hostname.includes(".") && !parsed.hostname.includes("<"));
+  } catch {
+    return false;
+  }
+}
+
 function normalizeStreamUrl(rawUrl) {
   const s = String(rawUrl || "").trim();
   if (!s) return "";
+  if (/<[a-z!/]/i.test(s) || /<!doctype/i.test(s) || s.includes("<html") || s.includes("</")) return "";
   if (/^https?:\/\//i.test(s) || s.startsWith("/")) return s;
-  return `https://${s.replace(/^\/+/, "")}`;
+  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(s)) {
+    return `https://${s.replace(/^\/+/, "")}`;
+  }
+  return "";
 }
 
 async function copyTextToClipboard(text) {
@@ -508,15 +526,13 @@ function showUnplayableOverlay(streamUrl, reason, rawApiResponse = "") {
     el.mainVideoPlayer.pause();
     el.mainVideoPlayer.style.display = "none";
   }
+  const modalTitle = document.getElementById("unplayableTitle") || document.querySelector(".unplayable-title");
+  if (modalTitle) {
+    modalTitle.textContent = "This batch is unavailable";
+  }
   if (el.unplayableReasonText) {
-    if (rawApiResponse) {
-      el.unplayableReasonText.textContent = rawApiResponse;
-      el.unplayableReasonText.classList.add("is-api-error");
-    } else {
-      el.unplayableReasonText.textContent =
-        reason || "This stream URL cannot be played directly in the browser player.";
-      el.unplayableReasonText.classList.remove("is-api-error");
-    }
+    el.unplayableReasonText.textContent = "This batch is unavailable";
+    el.unplayableReasonText.classList.remove("is-api-error");
   }
   const displayStreamUrl = toPlayableWorkerCopyUrl(streamUrl || "");
   const urlBox = el.unplayableUrlInput?.closest(".unplayable-url-box");
@@ -2013,12 +2029,15 @@ function getBunnyWorkerIndexFromUrl(url) {
 }
 
 function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerIndex()) {
-  if (!targetUrl) return "";
+  const clean = normalizeStreamUrl(targetUrl);
+  if (!clean || !isValidStreamUrl(clean)) return "";
   const host = BUNNY_CDN_WORKERS[workerIndex] || BUNNY_CDN_WORKERS[0];
-  return `${host}/stream.m3u8?dnurl=${encodeURIComponent(targetUrl)}`;
+  return `${host}/stream.m3u8?dnurl=${encodeURIComponent(clean)}`;
 }
 
 function buildBunnyPlaybackSteps(rawBunnyUrl) {
+  const clean = normalizeStreamUrl(rawBunnyUrl);
+  if (!clean || !isValidStreamUrl(clean)) return [];
   const steps = [];
   const workerIdx = pickInitialBunnyWorkerIndex();
   // HLS direct steps across all 5 cdn.lrntX.workers.dev mirrors
@@ -2507,7 +2526,6 @@ async function fetchStreamUrlPayload(
   }
 
   const directUrl = `${endpoint}?${params.toString()}`;
-  const proxyUrl = `/api/resolve-stream?api=${isApi2 ? "url2" : "url1"}&${params.toString()}`;
 
   const fetchAttempt = async (targetEndpointUrl) => {
     const controller = new AbortController();
@@ -2528,6 +2546,7 @@ async function fetchStreamUrlPayload(
         signal: controller.signal,
       });
       clearTimeout(timer);
+      const contentType = String(res.headers.get("content-type") || "").toLowerCase();
       const rawText = (await res.text()).trim();
       const makeApiError = (message, rawBody = rawText) => {
         const apiErr = new Error(message);
@@ -2539,8 +2558,8 @@ async function fetchStreamUrlPayload(
       if (!res.ok) {
         throw makeApiError(rawText || `HTTP ${res.status}`);
       }
-      if (!rawText) {
-        throw makeApiError("Stream resolver returned an empty response", `HTTP ${res.status} (empty body)`);
+      if (!rawText || contentType.includes("text/html") || rawText.startsWith("<") || /<html/i.test(rawText)) {
+        throw makeApiError("Stream resolver returned non-stream response", `HTTP ${res.status}`);
       }
 
       let data = null;
@@ -2575,7 +2594,7 @@ async function fetchStreamUrlPayload(
         if (rawStreamUrl && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
           rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
         }
-        if (!rawStreamUrl) {
+        if (!rawStreamUrl || !isValidStreamUrl(rawStreamUrl)) {
           throw makeApiError(
             data.error || data.message || "Stream resolver returned no stream URL",
             rawText,
@@ -2597,7 +2616,7 @@ async function fetchStreamUrlPayload(
 
       // Plain-text URL fallback
       const plainUrl = normalizeStreamUrl(rawText);
-      if (!plainUrl) {
+      if (!plainUrl || !isValidStreamUrl(plainUrl)) {
         throw makeApiError("Stream resolver returned an invalid URL", rawText);
       }
       const isPlainCdn = isApi2 || isBunnyOrTestwaveUrl(plainUrl);
@@ -2614,19 +2633,7 @@ async function fetchStreamUrlPayload(
     }
   };
 
-  try {
-    return await fetchAttempt(directUrl);
-  } catch (directErr) {
-    // If running in browser and direct fetch failed, try server proxy fallback
-    try {
-      return await fetchAttempt(proxyUrl);
-    } catch {
-      if (directErr && !directErr.rawApiResponse) {
-        directErr.rawApiResponse = directErr.message || String(directErr);
-      }
-      throw directErr;
-    }
-  }
+  return await fetchAttempt(directUrl);
 }
 
 function getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion = "url1") {
@@ -5511,10 +5518,16 @@ function initWatchPage() {
     if (dom.stageLoading) dom.stageLoading.style.display = "none";
   }
 
-  function showStageError(message, copyUrl = "") {
+  function showStageError(message = "This batch is unavailable", copyUrl = "", title = "This batch is unavailable") {
     hideStageLoading();
     hideTopDownloadBtn();
-    if (dom.stageErrorMessage) dom.stageErrorMessage.textContent = message;
+    const stageTitleEl = document.getElementById("stageErrorTitle") || dom.stageError?.querySelector(".stage-error-title");
+    if (stageTitleEl) {
+      stageTitleEl.textContent = title || "This batch is unavailable";
+    }
+    if (dom.stageErrorMessage) {
+      dom.stageErrorMessage.textContent = message || "This batch is unavailable";
+    }
     const printableCopy = toPlayableWorkerCopyUrl(copyUrl);
     if (dom.copyErrorUrlBtn) {
       dom.copyErrorUrlBtn.style.display = printableCopy ? "inline-flex" : "none";
@@ -5603,10 +5616,7 @@ function initWatchPage() {
   async function runWatchStep(stepIndex = 0, expectedToken = null) {
     if (expectedToken !== null && expectedToken !== wState.playToken) return;
     if (stepIndex >= wState.steps.length) {
-      const msg =
-        wState.lastApiError ||
-        "All stream workers and fallback players failed in this browser. Try Retry or copy the stream URL.";
-      showStageError(msg, wState.activeCopyUrl || wState.activeStreamUrl);
+      showStageError("This batch is unavailable", wState.activeCopyUrl || wState.activeStreamUrl || "", "This batch is unavailable");
       return;
     }
 
@@ -5631,16 +5641,16 @@ function initWatchPage() {
       const apiVersion = isApi2Step ? "url2" : "url1";
       try {
         const hexSub = wState.hexSubjectId || wState.subjectId;
-        let resolved;
+        let resolved = null;
         try {
-          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000, apiVersion);
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 12000, apiVersion);
         } catch (firstErr) {
           if (wState.subjectId && wState.subjectId !== hexSub) {
             resolved = await fetchStreamUrlPayload(
               wState.batchId,
               wState.subjectId,
               wState.lectureId,
-              20000,
+              12000,
               apiVersion,
             );
           } else {
@@ -5648,6 +5658,10 @@ function initWatchPage() {
           }
         }
         if (token !== wState.playToken) return;
+
+        if (!resolved || !resolved.rawStreamUrl || !isValidStreamUrl(resolved.rawStreamUrl)) {
+          throw new Error("No stream URL in " + apiVersion);
+        }
 
         const resolvedTitle = String(resolved.details?.title || "").trim();
         if (
@@ -5679,7 +5693,7 @@ function initWatchPage() {
         }
       } catch (err) {
         if (token !== wState.playToken) return;
-        wState.lastApiError = err?.rawApiResponse || err?.message || String(err);
+        wState.lastApiError = "This batch is unavailable";
       }
       advanceWatchStep(token);
       return;
@@ -6949,13 +6963,16 @@ function initWatchPage() {
     if (!preferFallbackOnly && !forceUrl1 && !forceUrl2 && wState.batchId && wState.lectureId) {
       const primarySub = wState.hexSubjectId || wState.subjectId;
       if (primarySub) {
-        const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId);
-        steps.push({
-          engine: "hls-worker",
-          url: workerUrl,
-          copyUrl: workerUrl,
-          resumeTime: resumeAtSec,
-        });
+        for (let i = 0; i < STREAM_WORKERS.length; i++) {
+          const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId, "", i);
+          steps.push({
+            engine: "hls-worker",
+            url: workerUrl,
+            copyUrl: workerUrl,
+            resumeTime: resumeAtSec,
+            workerIndex: i,
+          });
+        }
       }
     }
 
@@ -6967,7 +6984,7 @@ function initWatchPage() {
     }
     wState.steps = steps;
     if (steps.length === 0) {
-      showStageError("Missing lecture parameters (?batchId=...&subjectId=...&lectureId=...).");
+      showStageError("This batch is unavailable", "", "This batch is unavailable");
       return;
     }
     runWatchStep(0);
