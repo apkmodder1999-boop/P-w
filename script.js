@@ -7,6 +7,7 @@ const API_BASE = "https://apipw.cc.cd";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
+const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
 const STREAM_URL1_API = `${API_BASE}/url1/stream`;
 const STREAM_URL2_API = `${API_BASE}/url2/stream`;
 const STREAM_URL_API = STREAM_URL1_API;
@@ -3920,7 +3921,13 @@ if (el.seePdfBtn) {
   el.seePdfBtn.addEventListener("click", () => {
     if (!state.activePdf?.url) return;
     const openUrl = toDirectStaticPwUrl(state.activePdf.url);
-    window.open(openUrl, "_blank", "noopener,noreferrer");
+    const a = document.createElement("a");
+    a.href = openUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
     el.pdfModal.style.display = "none";
   });
 }

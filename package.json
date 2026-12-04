@@ -4,8 +4,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "start": "vite preview",
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "start": "vite preview --host 0.0.0.0 --port 3000",
     "build": "node --check script.js && rm -rf dist && mkdir -p dist && cp index.html watch.html style.css script.js dist/",
     "preview": "vite preview",
     "lint": "node --check script.js"
