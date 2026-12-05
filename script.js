@@ -410,8 +410,22 @@ function getNextHealthyStreamWorkerIndex(currentIdx) {
 function swapStreamWorkerHost(workerUrl, nextWorkerIdx) {
   try {
     const parsed = new URL(workerUrl);
-    const nextOrigin = STREAM_WORKERS[nextWorkerIdx % STREAM_WORKERS.length];
-    return `${nextOrigin}${parsed.pathname}${parsed.search}`;
+    const streamIdx = STREAM_WORKERS.findIndex((host) => workerUrl.startsWith(host));
+    if (streamIdx >= 0) {
+      const nextOrigin = STREAM_WORKERS[nextWorkerIdx % STREAM_WORKERS.length];
+      return `${nextOrigin}${parsed.pathname}${parsed.search}`;
+    }
+    const bunnyIdx = BUNNY_CDN_WORKERS.findIndex((host) => workerUrl.startsWith(host));
+    if (bunnyIdx >= 0) {
+      const nextOrigin = BUNNY_CDN_WORKERS[nextWorkerIdx % BUNNY_CDN_WORKERS.length];
+      return `${nextOrigin}${parsed.pathname}${parsed.search}`;
+    }
+    const proxyIdx = STREAM_PROXY_HOSTS.findIndex((host) => workerUrl.startsWith(host));
+    if (proxyIdx >= 0) {
+      const nextOrigin = STREAM_PROXY_HOSTS[nextWorkerIdx % STREAM_PROXY_HOSTS.length];
+      return `${nextOrigin}${parsed.pathname}${parsed.search}`;
+    }
+    return workerUrl;
   } catch {
     return workerUrl;
   }
@@ -430,8 +444,11 @@ function buildStreamWorkerMasterUrl(batchId, subjectId, lectureId, videoId = "",
 }
 
 function buildStreamWorkerProxyHlsUrl(rawUrl, workerIdx = -1) {
-  const clean = normalizeStreamUrl(rawUrl);
+  let clean = normalizeStreamUrl(rawUrl);
   if (!clean) return "";
+  if (clean.includes("/api/stream-proxy?")) {
+    clean = unwrapStreamProxyUrl(clean);
+  }
   if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
   const idx = pickHealthyStreamWorkerIndex(workerIdx);
   return `${STREAM_WORKERS[idx]}/proxy.m3u8?url=${encodeURIComponent(clean)}`;
@@ -448,13 +465,14 @@ function buildStreamWorkerSegUrl(rawUrl, workerIdx = -1) {
 function toPlayableWorkerCopyUrl(url) {
   const clean = String(url || "").trim();
   if (!clean) return "";
-  if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
+  if (clean.includes("/api/stream-proxy?")) return clean;
   if (getBunnyWorkerIndexFromUrl(clean) >= 0) return clean;
+  if (getStreamWorkerIndexFromUrl(clean) >= 0) return clean;
   if (isBunnyOrTestwaveUrl(clean)) {
     return buildBunnyWorkerUrl(clean, pickInitialBunnyWorkerIndex());
   }
   if (/\.m3u8(\?|#|$)/i.test(clean)) {
-    return buildStreamWorkerProxyHlsUrl(clean);
+    return buildStreamProxyUrl(clean, pickInitialProxyIndex());
   }
   return clean;
 }
@@ -2014,9 +2032,16 @@ function getBunnyWorkerIndexFromUrl(url) {
 }
 
 function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerIndex()) {
-  if (!targetUrl) return "";
-  const host = BUNNY_CDN_WORKERS[workerIndex] || BUNNY_CDN_WORKERS[0];
-  return `${host}/stream.m3u8?dnurl=${encodeURIComponent(targetUrl)}`;
+  let clean = normalizeStreamUrl(targetUrl);
+  if (!clean) return "";
+  if (clean.includes("/api/stream-proxy?")) {
+    clean = unwrapStreamProxyUrl(clean);
+  }
+  if (getBunnyWorkerIndexFromUrl(clean) >= 0) return clean;
+  const total = BUNNY_CDN_WORKERS.length;
+  const idx = ((workerIndex % total) + total) % total;
+  const host = BUNNY_CDN_WORKERS[idx] || BUNNY_CDN_WORKERS[0];
+  return `${host}/stream.m3u8?dnurl=${encodeURIComponent(clean)}`;
 }
 
 function buildBunnyPlaybackSteps(rawBunnyUrl) {
@@ -2266,7 +2291,31 @@ function buildPlaybackSteps(sources) {
     const mpdUrl = isMpd ? raw : isM3u8 ? convertM3u8ToMpdUrl(raw) : "";
 
     if (m3u8Url) {
-      pushStep({ engine: "hls-proxy", url: m3u8Url, copyUrl: raw });
+      // 1. Primary: stream.lrnt(1-5).workers.dev (hls-proxy)
+      const startProxy = pickInitialProxyIndex();
+      for (let offset = 0; offset < STREAM_PROXY_HOSTS.length; offset++) {
+        const idx = (startProxy + offset) % STREAM_PROXY_HOSTS.length;
+        pushStep({
+          engine: "hls-proxy",
+          url: m3u8Url,
+          copyUrl: raw,
+          proxyIndex: idx,
+        });
+      }
+      // 2. Secondary: cdn.lrnt(1-5).workers.dev
+      buildBunnyPlaybackSteps(m3u8Url).forEach(pushStep);
+      // 3. Last fallback: 1.lrnt(1-5).workers.dev (hls-worker)
+      const startWorker = pickHealthyStreamWorkerIndex();
+      for (let offset = 0; offset < STREAM_WORKERS.length; offset++) {
+        const idx = (startWorker + offset) % STREAM_WORKERS.length;
+        const workerUrl = buildStreamWorkerProxyHlsUrl(m3u8Url, idx);
+        pushStep({
+          engine: "hls-worker",
+          url: workerUrl,
+          copyUrl: workerUrl,
+          workerIndex: idx,
+        });
+      }
       pushStep({ engine: "hls-direct", url: m3u8Url, copyUrl: raw });
     }
     if (mpdUrl) {
@@ -2848,9 +2897,11 @@ function playHlsStep(
     return;
   }
 
+  const streamWorkerIdx = !useProxy ? getStreamWorkerIndexFromUrl(hlsUrl) : -1;
+  const isStreamWorker = streamWorkerIdx >= 0;
   const bunnyWorkerIdx = !useProxy ? getBunnyWorkerIndexFromUrl(hlsUrl) : -1;
   const isBunnyWorker = bunnyWorkerIdx >= 0;
-  const useProgressiveFetch = !useProxy && (isBunnyWorker || longFragTimeout) && typeof window.fetch === "function";
+  const useProgressiveFetch = false;
   let baseDirUrl = "";
   let bucketRootUrl = "";
   let queryString = "";
@@ -3118,6 +3169,35 @@ function playHlsStep(
     playHlsStep(nextUrl, nextUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
   };
 
+  const switchToNextStreamWorker = (httpCode = 0) => {
+    stepExited = true;
+    hidePlayerDownloadBtn();
+    cleanupMediaListeners();
+    if (httpCode === 0 || httpCode === 403 || httpCode === 429 || httpCode >= 500) {
+      markStreamWorkerCooldown(streamWorkerIdx, httpCode === 429 ? 90000 : 30000);
+    }
+    const nextIdx = getNextHealthyStreamWorkerIndex(streamWorkerIdx);
+    const savedPos =
+      el.mainVideoPlayer && Number.isFinite(el.mainVideoPlayer.currentTime)
+        ? el.mainVideoPlayer.currentTime
+        : -1;
+    const nextUrl = swapStreamWorkerHost(hlsUrl, nextIdx);
+    console.warn(
+      `Stream worker ${STREAM_WORKERS[streamWorkerIdx]} failed (${httpCode || "network"}), rotating to ${STREAM_WORKERS[nextIdx]}`,
+    );
+    if (state.activePlayback) {
+      state.activePlayback.streamUrl = nextUrl;
+      state.activePlayback.copyUrl = nextUrl;
+    }
+    try {
+      hls.destroy();
+    } catch {
+      // ignore
+    }
+    if (state.hlsInstance === hls) state.hlsInstance = null;
+    playHlsStep(nextUrl, nextUrl, token, false, proxyIndex, triedCount + 1, savedPos, longFragTimeout);
+  };
+
   hls.on(window.Hls.Events.ERROR, (_event, data) => {
     if (token !== state.mpdPlayToken || stepExited) return;
 
@@ -3143,13 +3223,18 @@ function playHlsStep(
         return;
       }
 
-      if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
-        switchToNextProxy(httpCode);
+      if (isStreamWorker && triedCount < STREAM_WORKERS.length) {
+        switchToNextStreamWorker(httpCode);
         return;
       }
 
       if (isBunnyWorker && triedCount < BUNNY_CDN_WORKERS.length) {
         switchToNextBunnyWorker(httpCode);
+        return;
+      }
+
+      if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
+        switchToNextProxy(httpCode);
         return;
       }
 
@@ -3566,7 +3651,7 @@ async function runPlaybackStep(stepIndex = 0, expectedToken = null) {
     return;
   }
 
-  if (step.engine === "hls-proxy" || step.engine === "hls-direct") {
+  if (step.engine === "hls-proxy" || step.engine === "hls-direct" || step.engine === "hls-worker") {
     const hlsLoaded = await ensureHlsLoaded();
     if (token !== state.mpdPlayToken) return;
     if (!hlsLoaded || !window.Hls || !window.Hls.isSupported()) {
@@ -5507,11 +5592,8 @@ function initWatchPage() {
 
   function showTopDownloadBtn(activeUrl) {
     if (!dom.topDownloadBtn) return;
-    const primarySub = wState.hexSubjectId || wState.subjectId;
-    const workerMasterUrl = (wState.batchId && wState.lectureId && primarySub)
-      ? buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId)
-      : (activeUrl || "");
-    const href = buildLectureDownloaderUrl(workerMasterUrl);
+    const targetUrl = toPlayableWorkerCopyUrl(activeUrl || wState.activeStreamUrl || wState.cachedStreamUrl || "");
+    const href = buildLectureDownloaderUrl(targetUrl);
     if (!href) {
       hideTopDownloadBtn();
       return;
@@ -5603,7 +5685,26 @@ function initWatchPage() {
     const m3u8Url = isMpd ? convertMpdToM3u8Url(clean) : isM3u8 ? clean : "";
 
     if (m3u8Url) {
-      steps.push({ engine: "hls-proxy", url: m3u8Url, copyUrl: clean });
+      // 1. Primary: stream.lrnt(1-5).workers.dev (hls-proxy)
+      const startProxy = pickInitialProxyIndex();
+      for (let offset = 0; offset < STREAM_PROXY_HOSTS.length; offset++) {
+        const idx = (startProxy + offset) % STREAM_PROXY_HOSTS.length;
+        steps.push({ engine: "hls-proxy", url: m3u8Url, copyUrl: clean, proxyIndex: idx });
+      }
+      // 2. Secondary: cdn.lrnt(1-5).workers.dev
+      steps.push(...buildBunnyPlaybackSteps(m3u8Url));
+      // 3. Last fallback: 1.lrnt(1-5).workers.dev (hls-worker)
+      const startWorker = pickHealthyStreamWorkerIndex();
+      for (let offset = 0; offset < STREAM_WORKERS.length; offset++) {
+        const idx = (startWorker + offset) % STREAM_WORKERS.length;
+        const workerUrl = buildStreamWorkerProxyHlsUrl(m3u8Url, idx);
+        steps.push({
+          engine: "hls-worker",
+          url: workerUrl,
+          copyUrl: workerUrl,
+          workerIndex: idx,
+        });
+      }
       steps.push({ engine: "hls-direct", url: m3u8Url, copyUrl: clean });
     }
     if (isMpd) {
@@ -5677,45 +5778,111 @@ function initWatchPage() {
           setLectureTitle(resolvedTitle);
         }
 
+        const rawStreamUrl = normalizeStreamUrl(resolved.rawStreamUrl);
+        wState.cachedStreamUrl = rawStreamUrl;
         const injected = [];
         const isCdn =
           resolved.isTestwaveOrBunny ||
-          isBunnyOrTestwaveUrl(resolved.rawStreamUrl) ||
+          isBunnyOrTestwaveUrl(rawStreamUrl) ||
           isApi2Step;
+
+        const targetWorkerIdx =
+          step.targetWorkerIndex !== undefined && step.targetWorkerIndex >= 0
+            ? step.targetWorkerIndex
+            : Number.isInteger(Number(wState.serverMode)) &&
+              Number(wState.serverMode) >= 0 &&
+              Number(wState.serverMode) < STREAM_WORKERS.length
+              ? Number(wState.serverMode)
+              : -1;
+
         if (isCdn) {
-          // Priority 2 / CDN stream: play with cdn.lrnt2-5.workers.dev
-          injected.push(...buildBunnyPlaybackSteps(resolved.rawStreamUrl));
+          // /url2 Testwave / Bunny CDN stream:
+          // 1. Primary: cdn.lrnt(1-5).workers.dev
+          injected.push(...buildBunnyPlaybackSteps(rawStreamUrl));
+          // 2. Secondary: stream.lrnt(1-5).workers.dev
+          for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
+            injected.push({
+              engine: "hls-proxy",
+              url: rawStreamUrl,
+              copyUrl: rawStreamUrl,
+              proxyIndex: i,
+            });
+          }
+          // 3. Last fallback: 1.lrnt(1-5).workers.dev
+          for (let i = 0; i < STREAM_WORKERS.length; i++) {
+            const workerUrl = buildStreamWorkerProxyHlsUrl(rawStreamUrl, i);
+            injected.push({
+              engine: "hls-worker",
+              url: workerUrl,
+              copyUrl: workerUrl,
+              workerIndex: i,
+            });
+          }
+          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl });
         } else {
-          // Priority 1 / Sign stream on deployment:
-          // CloudFront signed URLs have no CORS (*.pages.dev origin blocked) and stream-proxy returns 403.
-          // Master workers 1.lrnt2–5.workers.dev provide full CORS (*), HLS transmuxing, and AES decryption.
-          if (wState.batchId && wState.lectureId) {
-            const primarySub = wState.hexSubjectId || wState.subjectId;
-            for (let i = 0; i < STREAM_WORKERS.length; i++) {
-              const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId, "", i);
+          // /url1 CloudFront URL:
+          // 1. Primary: stream.lrnt(1-5).workers.dev
+          const startProxy = targetWorkerIdx >= 0 ? targetWorkerIdx : pickInitialProxyIndex();
+          const count = targetWorkerIdx >= 0 ? 1 : STREAM_PROXY_HOSTS.length;
+          for (let offset = 0; offset < count; offset++) {
+            const i = (startProxy + offset) % STREAM_PROXY_HOSTS.length;
+            injected.push({
+              engine: "hls-proxy",
+              url: rawStreamUrl,
+              copyUrl: rawStreamUrl,
+              proxyIndex: i,
+            });
+          }
+
+          if (targetWorkerIdx >= 0) {
+            for (let offset = 1; offset < STREAM_PROXY_HOSTS.length; offset++) {
+              const i = (targetWorkerIdx + offset) % STREAM_PROXY_HOSTS.length;
               injected.push({
-                engine: "hls-worker",
-                url: workerUrl,
-                copyUrl: workerUrl,
-                workerIndex: i,
+                engine: "hls-proxy",
+                url: rawStreamUrl,
+                copyUrl: rawStreamUrl,
+                proxyIndex: i,
               });
             }
           }
-          // Fallback to URL 2 (CDN stream) if not tried yet
+
+          // 2. Fallback to /url2 (Testwave stream) on cdn.lrnt(1-5).workers.dev
           if (!isApi2Step && wState.batchId && wState.lectureId) {
             injected.push({
               engine: "stream-url2-api",
               batchId: wState.batchId,
               subjectId: wState.hexSubjectId || wState.subjectId,
               lectureId: wState.lectureId,
+              targetWorkerIndex: targetWorkerIdx,
             });
           }
-          // Proxied and direct generic stream fallback
-          for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
-            const proxied = buildStreamProxyUrl(resolved.rawStreamUrl, i);
-            injected.push(...buildWatchGenericSteps(proxied));
+
+          // Also try cdn.lrnt(1-5).workers.dev directly for current URL
+          for (let i = 0; i < BUNNY_CDN_WORKERS.length; i++) {
+            const workerUrl = buildBunnyWorkerUrl(rawStreamUrl, i);
+            injected.push({
+              engine: "hls-direct",
+              url: workerUrl,
+              copyUrl: workerUrl,
+              workerIndex: i,
+              isCdnWorker: true,
+              longFragTimeout: true,
+            });
           }
-          injected.push(...buildWatchGenericSteps(resolved.rawStreamUrl));
+
+          // 3. Last fallback: 1.lrnt(1-5).workers.dev
+          for (let i = 0; i < STREAM_WORKERS.length; i++) {
+            const workerUrl = buildStreamWorkerProxyHlsUrl(rawStreamUrl, i);
+            injected.push({
+              engine: "hls-worker",
+              url: workerUrl,
+              copyUrl: workerUrl,
+              workerIndex: i,
+            });
+          }
+
+          // 4. Native / Direct fallback
+          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl });
         }
         if (injected.length > 0) {
           wState.steps.splice(stepIndex + 1, 0, ...injected);
@@ -5827,7 +5994,7 @@ function initWatchPage() {
       lowLatencyMode: false,
       autoStartLoad: true,
       startFragPrefetch: true,
-      progressive: typeof window.fetch === "function",
+      progressive: false,
       startPosition: savedResumeSec > 5 ? savedResumeSec : -1,
       backBufferLength: 60,
       maxBufferLength: 60,
@@ -6976,52 +7143,46 @@ function initWatchPage() {
         : -1;
 
     // Explicit server selection by user from Settings menu
-    if (specificServerIdx >= 0 && wState.batchId && wState.lectureId) {
-      const primarySub = wState.hexSubjectId || wState.subjectId;
-      if (primarySub) {
-        const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId, "", specificServerIdx);
-        steps.push({
-          engine: "hls-worker",
-          url: workerUrl,
-          copyUrl: workerUrl,
-          resumeTime: resumeAtSec,
-          lockWorker: true,
-        });
-      }
+    if (specificServerIdx >= 0 && (wState.cachedStreamUrl || wState.fallbackUrl)) {
+      const targetStream = wState.cachedStreamUrl || wState.fallbackUrl;
+      steps.push({
+        engine: "hls-proxy",
+        url: targetStream,
+        copyUrl: targetStream,
+        proxyIndex: specificServerIdx,
+        resumeTime: resumeAtSec,
+      });
+      const workerUrl = buildStreamWorkerProxyHlsUrl(targetStream, specificServerIdx);
+      steps.push({
+        engine: "hls-worker",
+        url: workerUrl,
+        copyUrl: workerUrl,
+        resumeTime: resumeAtSec,
+        lockWorker: true,
+        workerIndex: specificServerIdx,
+      });
     }
 
-    // PRIORITY 1: Sign waala player on first stream.lrntx.workers.dev (API 1: url1/stream)
-    if (specificServerIdx < 0 && !preferFallbackOnly && !forceUrl2 && wState.batchId && wState.lectureId) {
+    // PRIORITY 1: Sign waala player (API 1: url1/stream)
+    if (!preferFallbackOnly && !forceUrl2 && wState.batchId && wState.lectureId) {
       steps.push({
         engine: "stream-url1-api",
         batchId: wState.batchId,
         subjectId: wState.hexSubjectId || wState.subjectId,
         lectureId: wState.lectureId,
+        targetWorkerIndex: specificServerIdx,
       });
     }
 
     // PRIORITY 2: 2nd API (url2/stream) with player cdn.lrntx.workers.dev
-    if (specificServerIdx < 0 && !preferFallbackOnly && !forceUrl1 && wState.batchId && wState.lectureId) {
+    if (!preferFallbackOnly && !forceUrl1 && wState.batchId && wState.lectureId) {
       steps.push({
         engine: "stream-url2-api",
         batchId: wState.batchId,
         subjectId: wState.hexSubjectId || wState.subjectId,
         lectureId: wState.lectureId,
+        targetWorkerIndex: specificServerIdx,
       });
-    }
-
-    // PRIORITY 3: 1.lrntx.workers.dev master workers (X = 1..5)
-    if (specificServerIdx < 0 && !preferFallbackOnly && !forceUrl1 && !forceUrl2 && wState.batchId && wState.lectureId) {
-      const primarySub = wState.hexSubjectId || wState.subjectId;
-      if (primarySub) {
-        const workerUrl = buildStreamWorkerMasterUrl(wState.batchId, primarySub, wState.lectureId);
-        steps.push({
-          engine: "hls-worker",
-          url: workerUrl,
-          copyUrl: workerUrl,
-          resumeTime: resumeAtSec,
-        });
-      }
     }
 
     if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
