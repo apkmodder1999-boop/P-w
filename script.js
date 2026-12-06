@@ -3,14 +3,57 @@
  * Direct browser fetch to https://apipw.cc.cd
  */
 
-const API_BASE = "https://m.1-32f.workers.dev";
+const API_WORKERS = [
+  "https://api.lrnt-api1.workers.dev",
+  "https://api.lrnt-api2.workers.dev",
+  "https://api.lrnt-api3.workers.dev",
+  "https://api.lrnt-api4.workers.dev",
+  "https://api.lrnt-api5.workers.dev",
+];
+let apiWorkerCursor = 0;
+const apiWorkerCooldownUntil = new Array(API_WORKERS.length).fill(0);
+
+function getActiveApiBase() {
+  const now = Date.now();
+  for (let i = 0; i < API_WORKERS.length; i++) {
+    const idx = (apiWorkerCursor + i) % API_WORKERS.length;
+    if (now >= apiWorkerCooldownUntil[idx]) {
+      apiWorkerCursor = idx;
+      return API_WORKERS[idx];
+    }
+  }
+  return API_WORKERS[apiWorkerCursor];
+}
+
+async function fetchWithApiFallback(endpointPath, options = {}) {
+  const cleanPath = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
+  let lastError;
+  for (let attempt = 0; attempt < API_WORKERS.length; attempt++) {
+    const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
+    const baseUrl = API_WORKERS[idx];
+    try {
+      const response = await fetch(`${baseUrl}${cleanPath}`, options);
+      if (response.status === 429 || response.status >= 500) {
+        apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+        continue;
+      }
+      apiWorkerCursor = idx;
+      return response;
+    } catch (err) {
+      lastError = err;
+      apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+    }
+  }
+  throw lastError || new Error("All API fallback workers failed.");
+}
+
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
-const STREAM_URL1_API = `${API_BASE}/url1/stream`;
-const STREAM_URL2_API = `${API_BASE}/url2/stream`;
-const STREAM_URL_API = STREAM_URL1_API;
+const getStreamUrl1Api = () => `${getActiveApiBase()}/url1/stream`;
+const getStreamUrl2Api = () => `${getActiveApiBase()}/url2/stream`;
+const getStreamUrlApi = getStreamUrl1Api;    
 // Primary Cloudflare Worker pool for CDN / docx / Testwave HLS streams (rotates on failure)
 const BUNNY_CDN_WORKERS = [
   "https://cdn.lrnt2.workers.dev",
