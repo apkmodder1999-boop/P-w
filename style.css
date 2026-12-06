@@ -114,6 +114,47 @@ body {
   letter-spacing: 0.05em;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
+.session-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 36px;
+  padding: 0 0.7rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.session-countdown svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.session-countdown-text {
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 480px) {
+  .session-countdown {
+    padding: 0 0.55rem;
+    font-size: 0.75rem;
+    gap: 0.3rem;
+  }
+}
+
 .icon-btn {
   background: var(--surface-2);
   border: 1px solid var(--border);

@@ -7574,11 +7574,59 @@ function initWatchPage() {
   })();
 }
 
+function initSessionCountdown() {
+  const wrap = document.getElementById("sessionCountdown");
+  const label = document.getElementById("sessionCountdownText");
+  if (!wrap || !label) return;
+
+  const pad = (n) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
+
+  const renderTick = () => {
+    try {
+      const isAdmin = localStorage.getItem("learntopper_admin_access") === "1";
+      if (isAdmin) {
+        label.textContent = "Admin";
+        wrap.title = "Admin access active";
+        return false;
+      }
+
+      const expiry = Number(localStorage.getItem("learntopper_access_until") || 0);
+      const remainingMs = expiry - Date.now();
+
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+        localStorage.removeItem("learntopper_access_until");
+        localStorage.removeItem("learntopper_session_token");
+        label.textContent = "00:00:00";
+        const nextPath = "./index.html" + window.location.search + window.location.hash;
+        window.location.replace("./key.html?next=" + encodeURIComponent(nextPath));
+        return false;
+      }
+
+      const totalSec = Math.floor(remainingMs / 1000);
+      const hrs = Math.floor(totalSec / 3600);
+      const mins = Math.floor((totalSec % 3600) / 60);
+      const secs = totalSec % 60;
+      label.textContent = `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+      wrap.title = `Access key expires in ${pad(hrs)}h ${pad(mins)}m ${pad(secs)}s`;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (renderTick()) {
+    const timerId = setInterval(() => {
+      if (!renderTick()) clearInterval(timerId);
+    }, 1000);
+  }
+}
+
 // Bootstrap either watch.html or index.html
 if (document.getElementById("watchVideo")) {
   initWatchPage();
 } else {
   initTheme();
+  initSessionCountdown();
   const initialQuery = new URLSearchParams(window.location.search);
   const directTestId = (initialQuery.get("test_id") || initialQuery.get("testId") || "").trim();
   if (directTestId && !window.location.hash) {
