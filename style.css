@@ -173,6 +173,12 @@ body {
   background: var(--surface-3);
 }
 
+.icon-btn-logout:hover {
+  border-color: #ef4444;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.12);
+}
+
 /* Breadcrumbs */
 .breadcrumbs-bar {
   border-bottom: 1px solid var(--border-subtle);

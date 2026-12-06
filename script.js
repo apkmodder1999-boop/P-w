@@ -7621,12 +7621,72 @@ function initSessionCountdown() {
   }
 }
 
+async function logoutAndClearCache() {
+  try {
+    apiResponseCache.clear();
+    inFlightApiGets.clear();
+    streamUrlCache.clear();
+    inFlightStreamUrlGets.clear();
+  } catch {
+    // ignore memory cache errors
+  }
+
+  try {
+    localStorage.clear();
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    sessionStorage.clear();
+  } catch {
+    // ignore sessionStorage errors
+  }
+
+  try {
+    if (typeof indexedDB !== "undefined") {
+      await new Promise((resolve) => {
+        const req = indexedDB.deleteDatabase(BATCH_IDB_NAME);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+        req.onblocked = () => resolve();
+        setTimeout(resolve, 600);
+      });
+    }
+  } catch {
+    // ignore IndexedDB errors
+  }
+
+  try {
+    if ("caches" in window && typeof caches.keys === "function") {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
+    }
+  } catch {
+    // ignore Cache Storage errors
+  }
+
+  window.location.replace("./key.html");
+}
+
+window.logoutAndClearCache = logoutAndClearCache;
+
+function initLogoutButton() {
+  const btn = document.getElementById("logoutBtn");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    logoutAndClearCache();
+  });
+}
+
 // Bootstrap either watch.html or index.html
 if (document.getElementById("watchVideo")) {
   initWatchPage();
 } else {
   initTheme();
   initSessionCountdown();
+  initLogoutButton();
   const initialQuery = new URLSearchParams(window.location.search);
   const directTestId = (initialQuery.get("test_id") || initialQuery.get("testId") || "").trim();
   if (directTestId && !window.location.hash) {
