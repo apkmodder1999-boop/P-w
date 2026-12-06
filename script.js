@@ -3,7 +3,7 @@
  * Direct browser fetch to https://apipw.cc.cd
  */
 
-const API_BASE = "https://apipw.cc.cd";
+const API_BASE = "https://m.1-32f.workers.dev";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
