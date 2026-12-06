@@ -21,6 +21,27 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     />
     <link rel="stylesheet" href="./style.css" />
+    <script>
+      (function () {
+        try {
+          var isAdmin = localStorage.getItem("learntopper_admin_access") === "1";
+          var expiry = Number(localStorage.getItem("learntopper_access_until") || 0);
+          var sessionToken = localStorage.getItem("learntopper_session_token") || "";
+          var isVerified = isAdmin || (expiry > Date.now() && sessionToken.length >= 16);
+          if (!isVerified) {
+            localStorage.removeItem("learntopper_admin_access");
+            localStorage.removeItem("learntopper_access_until");
+            localStorage.removeItem("learntopper_session_token");
+            document.documentElement.style.visibility = "hidden";
+            var nextPath = "./watch.html" + window.location.search + window.location.hash;
+            window.location.replace("./key.html?next=" + encodeURIComponent(nextPath));
+          }
+        } catch (e) {
+          document.documentElement.style.visibility = "hidden";
+          window.location.replace("./key.html");
+        }
+      })();
+    </script>
   </head>
   <body class="watch-page">
     <main class="watch-shell">

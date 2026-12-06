@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Learn Topper — Access Key</title>
+    <meta
+      name="description"
+      content="Generate your 24-hour Learn Topper access key to unlock PW batches, lectures, notes, and DPPs."
+    />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/jpeg" href="https://learntopper.in/logo.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    />
+    <style>
+      :root {
+        --bg-base: #070b12;
+        --bg-purple-glow: rgba(91, 27, 148, 0.44);
+        --bg-teal-glow: rgba(11, 118, 116, 0.34);
+        --surface-card: rgba(16, 22, 33, 0.72);
+        --surface-input: rgba(9, 13, 22, 0.85);
+        --border-subtle: rgba(255, 255, 255, 0.09);
+        --border-hover: rgba(255, 255, 255, 0.18);
+        --brand-cyan: #16c4f4;
+        --hero-blue: #80b3ff;
+        --hero-pink: #e573ba;
+        --text-primary: #f8fafc;
+        --text-muted: #93a0b4;
+        --text-subtle: #6e7b8f;
+        --danger-text: #ff94a8;
+        --danger-bg: rgba(239, 68, 68, 0.12);
+        --danger-border: rgba(255, 148, 168, 0.28);
+        --radius-card: 22px;
+        --radius-control: 12px;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: var(--bg-base);
+        color: var(--text-primary);
+        font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Learn Topper Access Key Gate */
+      #key-gate {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 20px;
+        overflow-y: auto;
+        background:
+          radial-gradient(circle at 10% 18%, var(--bg-purple-glow) 0%, transparent 48%),
+          radial-gradient(circle at 90% 82%, var(--bg-teal-glow) 0%, transparent 50%),
+          linear-gradient(118deg, #160929 0%, #090d16 48%, #042124 100%);
+      }
+
+      #key-gate[hidden] {
+        display: none;
+      }
+
+      .gate-shell {
+        width: min(100%, 540px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+
+      /* Brand Header (Matches Screenshot) */
+      .brand-lockup {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 28px;
+      }
+
+      .brand-avatar {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        padding: 2px;
+        background: linear-gradient(135deg, rgba(22, 196, 244, 0.5), rgba(128, 179, 255, 0.2));
+        box-shadow: 0 0 24px rgba(22, 196, 244, 0.25);
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        flex-shrink: 0;
+      }
+
+      .brand-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 50%;
+        display: block;
+        background: #0d1524;
+      }
+
+      .brand-name {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--brand-cyan);
+        white-space: nowrap;
+      }
+
+      /* Two-Tone Hero Typography (Matches Screenshot) */
+      .hero-heading {
+        margin: 0 0 14px;
+        font-size: clamp(2.15rem, 5.5vw, 3.35rem);
+        line-height: 1.08;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        text-wrap: balance;
+      }
+
+      .hero-line-blue {
+        display: block;
+        color: var(--hero-blue);
+      }
+
+      .hero-line-pink {
+        display: block;
+        color: var(--hero-pink);
+      }
+
+      .hero-sub {
+        margin: 0 0 32px;
+        max-width: 440px;
+        font-size: 15px;
+        line-height: 1.6;
+        color: var(--text-muted);
+      }
+
+      /* Main Dark Translucent Card */
+      .key-card {
+        width: 100%;
+        padding: 28px 26px 24px;
+        border-radius: var(--radius-card);
+        background: var(--surface-card);
+        border: 1px solid var(--border-subtle);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+        text-align: left;
+      }
+
+      .card-top-row {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 22px;
+      }
+
+      .lock-emblem {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        flex-shrink: 0;
+        display: grid;
+        place-items: center;
+        background: rgba(128, 179, 255, 0.1);
+        border: 1px solid rgba(128, 179, 255, 0.22);
+        color: var(--hero-blue);
+      }
+
+      .card-heading {
+        margin: 0 0 4px;
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--text-primary);
+        letter-spacing: -0.01em;
+      }
+
+      .card-desc {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--text-muted);
+      }
+
+      /* Primary Action Button */
+      .key-action {
+        width: 100%;
+        min-height: 48px;
+        padding: 13px 22px;
+        border: 0;
+        border-radius: var(--radius-control);
+        background: linear-gradient(95deg, #0b84b8 0%, #4b6ee0 52%, #b84294 100%);
+        color: #ffffff;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        white-space: nowrap;
+        transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease;
+      }
+
+      .key-action:hover:not(:disabled) {
+        filter: brightness(1.1);
+        transform: translateY(-1px);
+      }
+
+      .key-action:active:not(:disabled) {
+        transform: translateY(0);
+      }
+
+      .key-action:focus-visible {
+        outline: 2px solid var(--brand-cyan);
+        outline-offset: 3px;
+      }
+
+      .key-action:disabled {
+        opacity: 0.65;
+        cursor: wait;
+        transform: none;
+      }
+
+      .card-divider {
+        height: 1px;
+        margin: 20px 0 14px;
+        background: rgba(255, 255, 255, 0.07);
+      }
+
+      /* Admin Toggle Row */
+      .admin-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .session-meta {
+        font-size: 12.5px;
+        color: var(--text-subtle);
+      }
+
+      .key-admin {
+        padding: 8px 10px;
+        margin: -4px -6px;
+        background: transparent;
+        border: 0;
+        border-radius: 8px;
+        color: var(--text-muted);
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        transition: color 150ms ease;
+      }
+
+      .key-admin:hover {
+        color: var(--text-primary);
+      }
+
+      .key-admin:focus-visible {
+        outline: 2px solid var(--brand-cyan);
+        outline-offset: 2px;
+      }
+
+      /* Admin Passcode Form */
+      #admin-panel {
+        display: none;
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07);
+      }
+
+      #admin-panel.is-open {
+        display: block;
+      }
+
+      .field-label {
+        display: block;
+        margin-bottom: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--text-muted);
+      }
+
+      .admin-input-group {
+        display: flex;
+        gap: 10px;
+      }
+
+      #admin-key-input {
+        flex: 1;
+        min-width: 0;
+        min-height: 44px;
+        padding: 10px 14px;
+        border-radius: var(--radius-control);
+        border: 1px solid var(--border-subtle);
+        background: var(--surface-input);
+        color: var(--text-primary);
+        font-family: inherit;
+        font-size: 14.5px;
+        outline: none;
+        transition: border-color 150ms ease, box-shadow 150ms ease;
+      }
+
+      #admin-key-input::placeholder {
+        color: var(--text-subtle);
+      }
+
+      #admin-key-input:focus {
+        border-color: var(--brand-cyan);
+        box-shadow: 0 0 0 3px rgba(22, 196, 244, 0.16);
+      }
+
+      .admin-submit-btn {
+        min-height: 44px;
+        padding: 0 18px;
+        border: 1px solid rgba(128, 179, 255, 0.28);
+        border-radius: var(--radius-control);
+        background: rgba(128, 179, 255, 0.14);
+        color: var(--text-primary);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 150ms ease, border-color 150ms ease;
+      }
+
+      .admin-submit-btn:hover {
+        background: rgba(128, 179, 255, 0.24);
+        border-color: rgba(128, 179, 255, 0.45);
+      }
+
+      .admin-submit-btn:focus-visible {
+        outline: 2px solid var(--brand-cyan);
+        outline-offset: 2px;
+      }
+
+      /* Error State (Explicit icon + text) */
+      #key-error {
+        display: none;
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--danger-bg);
+        border: 1px solid var(--danger-border);
+        color: var(--danger-text);
+        font-size: 13px;
+        line-height: 1.45;
+        align-items: flex-start;
+        gap: 8px;
+      }
+
+      #key-error.is-visible {
+        display: flex;
+      }
+
+      .gate-footnote {
+        margin-top: 22px;
+        font-size: 12.5px;
+        color: var(--text-subtle);
+        letter-spacing: 0.01em;
+      }
+
+      @media (max-width: 520px) {
+        #key-gate {
+          padding: 20px 16px;
+        }
+
+        .brand-lockup {
+          margin-bottom: 22px;
+        }
+
+        .key-card {
+          padding: 22px 18px 20px;
+          border-radius: 18px;
+        }
+
+        .admin-input-group {
+          flex-direction: column;
+        }
+
+        .admin-submit-btn {
+          width: 100%;
+        }
+
+        .admin-row {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 6px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .key-action,
+        .key-admin,
+        .admin-submit-btn,
+        #admin-key-input {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <!-- Learn Topper Access Key Gate -->
+    <main id="key-gate">
+      <div class="gate-shell">
+        <div class="brand-lockup">
+          <div class="brand-avatar">
+            <img
+              src="https://learntopper.in/logo.jpg"
+              alt="Learn Topper Logo"
+              referrerpolicy="no-referrer"
+            />
+          </div>
+          <span class="brand-name">Learn Topper</span>
+        </div>
+
+        <h1 class="hero-heading">
+          <span class="hero-line-blue">One Place.</span>
+          <span class="hero-line-pink">Unlock Access.</span>
+        </h1>
+
+        <p class="hero-sub">
+          Free PW Batches, Lectures, Notes &amp; DPPs. Verify once to unlock your 24-hour study session.
+        </p>
+
+        <section class="key-card" aria-live="polite">
+          <div class="card-top-row">
+            <div class="lock-emblem" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+              </svg>
+            </div>
+            <div>
+              <h2 class="card-heading">Student Access Key</h2>
+              <p class="card-desc">Complete a quick verification to activate 24 hours of uninterrupted access.</p>
+            </div>
+          </div>
+
+          <button type="button" class="key-action" id="generate-key">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
+            </svg>
+            <span id="generate-key-label">Generate Key</span>
+          </button>
+
+          <div class="card-divider"></div>
+
+          <div class="admin-row">
+            <span class="session-meta">24-hour session · Free access</span>
+            <button type="button" class="key-admin" id="admin-toggle" aria-expanded="false" aria-controls="admin-panel">
+              <span>Admin Access</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+          </div>
+
+          <div id="admin-panel">
+            <label class="field-label" for="admin-key-input">Admin Passcode</label>
+            <div class="admin-input-group">
+              <input
+                id="admin-key-input"
+                type="password"
+                autocomplete="off"
+                placeholder="Enter admin passcode"
+              />
+              <button type="button" class="admin-submit-btn" id="admin-submit">
+                Unlock
+              </button>
+            </div>
+          </div>
+
+          <div id="key-error" role="alert">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:2px" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            <span id="key-error-text"></span>
+          </div>
+        </section>
+
+        <p class="gate-footnote">Secure Access · Learn Topper Student Library</p>
+      </div>
+    </main>
+
+    <!-- Key Verification System -->
+    <script>
+      (() => {
+        "use strict";
+
+        const VPLINK_API_TOKEN = "b085899dba8c4341a7d4d3ee9845ecc0842d275a";
+        const MASTER_ADMIN_KEY = "Lrnt@2026";
+
+        const SESSION_KEY = "learntopper_access_until";
+        const SESSION_TOKEN_KEY = "learntopper_session_token";
+        const ADMIN_KEY = "learntopper_admin_access";
+        const PENDING_KEY = "learntopper_pending_key";
+        const PENDING_TTL_MS = 30 * 60 * 1000;
+        const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+        const errorBox = document.getElementById("key-error");
+        const errorText = document.getElementById("key-error-text");
+        const generateBtn = document.getElementById("generate-key");
+        const generateBtnLabel = document.getElementById("generate-key-label");
+        const adminToggle = document.getElementById("admin-toggle");
+        const adminPanel = document.getElementById("admin-panel");
+        const adminInput = document.getElementById("admin-key-input");
+        const adminSubmit = document.getElementById("admin-submit");
+
+        function generateRandomString(length = 24) {
+          const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+          let result = "";
+          if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+            const bytes = new Uint8Array(length);
+            window.crypto.getRandomValues(bytes);
+            for (let i = 0; i < length; i++) {
+              result += charset[bytes[i] % charset.length];
+            }
+            return result;
+          }
+          for (let i = 0; i < length; i++) {
+            result += charset[Math.floor(Math.random() * charset.length)];
+          }
+          return result;
+        }
+
+        function getSafeNextUrl() {
+          try {
+            const params = new URLSearchParams(location.search);
+            const rawNext = String(params.get("next") || "").trim();
+            if (
+              rawNext &&
+              (rawNext.startsWith("./") || (rawNext.startsWith("/") && !rawNext.startsWith("//"))) &&
+              !rawNext.includes("key.html")
+            ) {
+              return rawNext;
+            }
+          } catch {
+            // ignore
+          }
+          return "./index.html";
+        }
+
+        function showError(message) {
+          if (!message) {
+            errorBox.classList.remove("is-visible");
+            errorText.textContent = "";
+            return;
+          }
+          errorText.textContent = message;
+          errorBox.classList.add("is-visible");
+        }
+
+        function grantAccessAndEnter(isAdmin) {
+          try {
+            localStorage.removeItem(PENDING_KEY);
+            if (isAdmin) {
+              localStorage.setItem(ADMIN_KEY, "1");
+              localStorage.removeItem(SESSION_KEY);
+              localStorage.removeItem(SESSION_TOKEN_KEY);
+            } else {
+              localStorage.setItem(SESSION_KEY, String(Date.now() + SESSION_TTL_MS));
+              localStorage.setItem(SESSION_TOKEN_KEY, "LRNT_" + generateRandomString(28));
+              localStorage.removeItem(ADMIN_KEY);
+            }
+          } catch {
+            // ignore storage errors
+          }
+
+          window.location.replace(getSafeNextUrl());
+        }
+
+        function hasValidSession() {
+          try {
+            const adminActive = localStorage.getItem(ADMIN_KEY) === "1";
+            const expiry = Number(localStorage.getItem(SESSION_KEY) || 0);
+            const sessionToken = localStorage.getItem(SESSION_TOKEN_KEY) || "";
+            return adminActive || (expiry > Date.now() && sessionToken.length >= 16);
+          } catch {
+            return false;
+          }
+        }
+
+        const params = new URLSearchParams(location.search);
+
+        // 1. Verify random-string callback from VPLink (?verify=<random_string>)
+        const returnedVerifyToken = String(params.get("verify") || "").trim();
+        if (returnedVerifyToken) {
+          let pending = null;
+          try {
+            pending = JSON.parse(localStorage.getItem(PENDING_KEY) || "null");
+          } catch {
+            pending = null;
+          }
+
+          const cleanUrl = new URL(location.href);
+          cleanUrl.searchParams.delete("verify");
+          history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+
+          if (
+            pending &&
+            typeof pending.token === "string" &&
+            pending.token.length >= 16 &&
+            Number(pending.expiresAt || 0) > Date.now() &&
+            returnedVerifyToken === pending.token
+          ) {
+            grantAccessAndEnter(false);
+            return;
+          }
+
+          try {
+            localStorage.removeItem(PENDING_KEY);
+          } catch {
+            // ignore
+          }
+          showError("Invalid or expired verification key. Please generate a new key to continue.");
+        }
+
+        // 2. If already verified, enter the website immediately
+        if (hasValidSession()) {
+          window.location.replace(getSafeNextUrl());
+          return;
+        }
+
+        // Clear any expired session remnants
+        try {
+          localStorage.removeItem(ADMIN_KEY);
+          localStorage.removeItem(SESSION_KEY);
+          localStorage.removeItem(SESSION_TOKEN_KEY);
+        } catch {
+          // ignore
+        }
+
+        // Admin panel toggle
+        adminToggle.addEventListener("click", () => {
+          const willOpen = !adminPanel.classList.contains("is-open");
+          adminPanel.classList.toggle("is-open", willOpen);
+          adminToggle.setAttribute("aria-expanded", String(willOpen));
+          showError("");
+          if (willOpen) {
+            adminInput.focus();
+          }
+        });
+
+        // Admin passcode verification
+        function verifyAdminPasscode() {
+          const entered = adminInput.value.trim();
+          if (entered === MASTER_ADMIN_KEY) {
+            showError("");
+            grantAccessAndEnter(true);
+          } else {
+            showError("Invalid admin passcode. Please try again.");
+            adminInput.select();
+          }
+        }
+
+        adminSubmit.addEventListener("click", verifyAdminPasscode);
+        adminInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            verifyAdminPasscode();
+          }
+        });
+
+        // Generate random-string key and shorten via VPLink
+        generateBtn.addEventListener("click", async () => {
+          showError("");
+          generateBtn.disabled = true;
+          generateBtnLabel.textContent = "Generating Key...";
+
+          try {
+            const randomToken = "LT" + generateRandomString(24);
+            try {
+              localStorage.setItem(
+                PENDING_KEY,
+                JSON.stringify({
+                  token: randomToken,
+                  expiresAt: Date.now() + PENDING_TTL_MS,
+                })
+              );
+            } catch {
+              throw new Error("Browser storage is blocked. Please enable cookies/storage.");
+            }
+
+            const returnUrl = new URL(location.href);
+            returnUrl.searchParams.delete("arolinks_return");
+            returnUrl.searchParams.delete("vplink_return");
+            returnUrl.searchParams.set("verify", randomToken);
+
+            const apiUrl =
+              "https://vplink.in/api?api=" +
+              encodeURIComponent(VPLINK_API_TOKEN) +
+              "&url=" +
+              encodeURIComponent(returnUrl.toString());
+
+            const response = await fetch(apiUrl, {
+              method: "GET",
+              credentials: "omit",
+            });
+
+            if (!response.ok) {
+              throw new Error("VPLink API returned HTTP " + response.status);
+            }
+
+            const rawText = (await response.text()).trim();
+            let shortUrl = "";
+
+            if (rawText.startsWith("{")) {
+              const data = JSON.parse(rawText);
+              if (data.status === "error") {
+                throw new Error(data.message || "VPLink returned an error.");
+              }
+              shortUrl = String(
+                data.shortenedUrl || data.shortened_url || data.url || ""
+              )
+                .replace(/^"+|"+$/g, "")
+                .trim();
+            } else if (/^https?:\/\//i.test(rawText)) {
+              shortUrl = rawText;
+            }
+
+            if (!shortUrl || !/^https?:\/\//i.test(shortUrl)) {
+              throw new Error("VPLink did not return a valid short link.");
+            }
+
+            location.href = shortUrl;
+          } catch (err) {
+            showError(
+              "Could not connect to VPLink. Please try again." +
+                (err && err.message ? " (" + err.message + ")" : "")
+            );
+            generateBtn.disabled = false;
+            generateBtnLabel.textContent = "Generate Key";
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

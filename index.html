@@ -24,11 +24,28 @@
     <link rel="dns-prefetch" href="https://static.pw.live" />
     <link rel="stylesheet" href="./style.css" />
     <script>
-      try {
-        if (localStorage.getItem("pw_static_theme") === "light") {
-          document.documentElement.setAttribute("data-theme", "light");
+      (function () {
+        try {
+          if (localStorage.getItem("pw_static_theme") === "light") {
+            document.documentElement.setAttribute("data-theme", "light");
+          }
+          var isAdmin = localStorage.getItem("learntopper_admin_access") === "1";
+          var expiry = Number(localStorage.getItem("learntopper_access_until") || 0);
+          var sessionToken = localStorage.getItem("learntopper_session_token") || "";
+          var isVerified = isAdmin || (expiry > Date.now() && sessionToken.length >= 16);
+          if (!isVerified) {
+            localStorage.removeItem("learntopper_admin_access");
+            localStorage.removeItem("learntopper_access_until");
+            localStorage.removeItem("learntopper_session_token");
+            document.documentElement.style.visibility = "hidden";
+            var nextPath = "./index.html" + window.location.search + window.location.hash;
+            window.location.replace("./key.html?next=" + encodeURIComponent(nextPath));
+          }
+        } catch (e) {
+          document.documentElement.style.visibility = "hidden";
+          window.location.replace("./key.html");
         }
-      } catch {}
+      })();
     </script>
   </head>
   <body>

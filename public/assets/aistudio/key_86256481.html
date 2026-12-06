@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UVstudyX | Physics Wallah</title>
+  <link rel="icon" type="image/png" href="uvstudyx-logo.png">
+
+<style>
+:root {
+  --crop-top: 60px;
+  --crop-left: 0px;
+  --crop-bottom: 0px;
+}
+
+@media (max-width: 799px) {
+  :root {
+    --crop-left: 0px;
+    --crop-bottom: 0px;
+  }
+}
+
+@media (max-width: 767px) {
+  :root {
+    --crop-top: 66px;
+    --crop-left: 0px;
+    --crop-bottom: 0px;
+  }
+}
+
+@media (max-width: 639px) {
+  :root {
+    --crop-top: 98px;
+  }
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.embed-wrap {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.embed-frame {
+  display: block;
+  width: calc(100% + var(--crop-left));
+  height: calc(100% + var(--crop-top) + var(--crop-bottom));
+  margin-top: calc(var(--crop-top) * -1);
+  margin-left: calc(var(--crop-left) * -1);
+  max-width: none;
+  border: none;
+}
+
+/* UVstudyX PREMIUM KEY GATE */
+
+#key-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 999999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  overflow: auto;
+  color: #f8fbff;
+  background:
+    radial-gradient(ellipse at 15% 15%, rgba(76,91,255,.32), transparent 38%),
+    radial-gradient(ellipse at 85% 85%, rgba(0,208,255,.18), transparent 38%),
+    linear-gradient(135deg,#070b19 0%,#11152d 52%,#090d20 100%);
+  font-family: Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif;
+}
+
+#key-gate[hidden] {
+  display: none;
+}
+
+.key-card {
+  position: relative;
+  isolation: isolate;
+  width: min(100%,440px);
+  padding: 34px 28px 26px;
+  border: 1px solid rgba(159,178,255,.25);
+  border-radius: 28px;
+  background: linear-gradient(155deg,rgba(28,36,73,.96),rgba(12,18,42,.98));
+  box-shadow:
+    0 28px 90px rgba(0,0,0,.55),
+    inset 0 1px 0 rgba(255,255,255,.08);
+  text-align: center;
+  overflow: hidden;
+}
+
+.key-card:before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 260px;
+  height: 260px;
+  left: 50%;
+  top: -190px;
+  transform: translateX(-50%);
+  background: #6475ff;
+  filter: blur(85px);
+  opacity: .35;
+}
+
+.key-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  margin-bottom: 27px;
+}
+
+.key-brand img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  filter: drop-shadow(0 0 13px rgba(100,130,255,.55));
+}
+
+.key-brand span {
+  font-size: 19px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.key-brand em {
+  font-style: normal;
+  color: #9baaff;
+}
+
+.key-lock {
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 24px;
+  font-size: 34px;
+  background: linear-gradient(145deg,rgba(100,117,255,.25),rgba(0,205,255,.12));
+  border: 1px solid rgba(145,166,255,.32);
+  box-shadow: 0 0 34px rgba(89,112,255,.18);
+}
+
+.key-card h1 {
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 850;
+  margin: 0 0 12px;
+  color: #fff;
+}
+
+.key-card p {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #b9c3df;
+  margin: 0 auto 25px;
+  max-width: 330px;
+}
+
+.key-action {
+  width: 100%;
+  border: 0;
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: linear-gradient(100deg,#6575ff,#3988ff 55%,#24b8e8);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 850;
+  letter-spacing: .7px;
+  cursor: pointer;
+  box-shadow: 0 9px 26px rgba(69,112,255,.3);
+  transition: transform .18s,filter .18s;
+}
+
+.key-action:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.key-action:disabled {
+  opacity: .6;
+  cursor: wait;
+  transform: none;
+}
+
+.key-admin {
+  display: block;
+  margin: 19px auto 0;
+  padding: 8px 12px;
+  color: #aeb9da;
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.key-admin:hover {
+  color: #fff;
+}
+
+#admin-panel {
+  display: none;
+  margin-top: 12px;
+  text-align: left;
+  padding: 15px;
+  border-radius: 15px;
+  background: rgba(4,9,27,.55);
+  border: 1px solid rgba(159,178,255,.18);
+}
+
+#admin-panel input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid rgba(159,178,255,.28);
+  border-radius: 11px;
+  background: #0b1230;
+  color: #fff;
+  font-size: 15px;
+  margin: 0 0 10px;
+  outline: none;
+}
+
+#admin-panel input:focus {
+  border-color: #7185ff;
+  box-shadow: 0 0 0 3px rgba(113,133,255,.15);
+}
+
+#admin-panel input::placeholder {
+  color: #8591b5;
+}
+
+#key-error {
+  min-height: 20px;
+  margin-top: 12px;
+  color: #ff9caa;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.key-footnote {
+  margin-top: 20px;
+  color: #7f8bad;
+  font-size: 11px;
+  letter-spacing: .25px;
+}
+
+@media(max-width:480px) {
+  .key-card {
+    padding: 28px 21px 22px;
+    border-radius: 23px;
+  }
+
+  .key-card h1 {
+    font-size: 25px;
+  }
+
+  .key-brand {
+    margin-bottom: 23px;
+  }
+}
+
+/* UVstudyX TOP HEADER — compact responsive layout */
+.uv-header {
+  position: fixed;
+  z-index: 1000;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 62px !important;
+  min-height: 0 !important;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 clamp(14px, 2.8vw, 28px);
+  background: #fff;
+  color: #10234b;
+  box-shadow: 0 2px 12px rgba(15, 35, 75, .09);
+  font-family: Inter, system-ui, -apple-system, Segoe UI, Arial, sans-serif;
+}
+.uv-header-brand {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #10234b;
+  font-size: clamp(20px, 3vw, 29px);
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: -.7px;
+  white-space: nowrap;
+}
+.uv-header-logo {
+  display: block;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  object-fit: contain;
+  border-radius: 50%;
+}
+.uv-header-brand span {
+  background: linear-gradient(100deg, #10234b 12%, #315fbd 72%, #6b55d9);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.uv-header-telegram {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0 clamp(14px, 2.4vw, 23px);
+  border-radius: 999px;
+  background: #102653;
+  color: #fff;
+  text-decoration: none;
+  font-size: clamp(14px, 1.8vw, 18px);
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 5px 14px rgba(16, 38, 83, .16);
+  transition: transform .18s ease, background .18s ease;
+}
+.uv-header-telegram:hover { background: #1a3976; transform: translateY(-1px); }
+.uv-header-telegram:focus-visible { outline: 3px solid #6b8fe8; outline-offset: 3px; }
+@media (max-width: 480px) {
+  .uv-header {
+    height: 54px !important;
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .uv-header-brand { gap: 7px; font-size: clamp(16px, 4.5vw, 19px); letter-spacing: -.5px; }
+  .uv-header-logo { width: 34px; height: 34px; flex-basis: 34px; }
+  .uv-header-telegram { min-height: 34px; padding: 0 11px; font-size: 11px; }
+}
+@media (max-width: 360px) {
+  .uv-header { padding: 0 9px; gap: 6px; }
+  .uv-header-brand { gap: 6px; font-size: 16px; }
+  .uv-header-logo { width: 31px; height: 31px; flex-basis: 31px; }
+  .uv-header-telegram { min-height: 32px; padding: 0 9px; font-size: 10px; }
+}
+
+</style>
+</head>
+
+<body>
+
+<!-- UVstudyX KEY GATE -->
+
+<div id="key-gate">
+  <section class="key-card" aria-live="polite">
+
+    <div class="key-brand">
+      <img src="uvstudyx-logo.png" alt="UVstudyX Logo">
+      <span>UVstudyX <em>PW</em></span>
+    </div>
+
+    <div class="key-lock">🔐</div>
+
+    <h1>Unlock Your Learning</h1>
+
+    <p>
+      Generate your access key to continue to the student library.
+      Your access session is designed for 24 hours.
+    </p>
+
+    <button class="key-action" id="generate-key">
+      ✦ &nbsp; GENERATE KEY
+    </button>
+
+    <button class="key-admin" id="admin-toggle">
+      Admin access
+    </button>
+
+    <div id="admin-panel">
+      <input
+        id="admin-key-input"
+        type="password"
+        autocomplete="off"
+        placeholder="Enter admin key"
+      >
+
+      <button class="key-action" id="admin-submit">
+        Unlock as Admin
+      </button>
+    </div>
+
+    <div id="key-error"></div>
+
+    <div class="key-footnote">
+      SECURE ACCESS • UVstudyX STUDENT LIBRARY
+    </div>
+
+  </section>
+</div>
+
+<!-- PROTECTED EXTERNAL WEBSITE -->
+
+<header class="uv-header" aria-label="UVstudyX site header">
+  <div class="uv-header-brand"><img class="uv-header-logo" src="uvstudyx-logo.png" alt="UVstudyX logo"><span>𝑼𝑽𝒔𝒕𝒖𝒅𝒚𝑿</span></div>
+  <a class="uv-header-telegram" href="https://t.me/class11freebook" target="_blank" rel="noopener noreferrer">Join Telegram</a>
+</header>
+
+<div class="embed-wrap" id="protected-site" style="visibility:hidden">
+  <iframe
+    class="embed-frame"
+    src="https://pw.lrnt.ccwu.cc/"
+    title="Civics Wallah"
+    loading="eager"
+    allowfullscreen
+    allow="fullscreen; autoplay; encrypted-media; picture-in-picture; clipboard-read; clipboard-write; web-share"
+    referrerpolicy="strict-origin-when-cross-origin"
+  ></iframe>
+</div>
+
+<!-- KEY SYSTEM -->
+
+<script>
+(() => {
+  "use strict";
+
+  /*
+    IMPORTANT:
+    Add your existing AroLinks API token and admin key here.
+    Do not publish these values in a public repository.
+  */
+
+  const AROLINKS_API_TOKEN = "3c35e7693cecb6239c2aaac681c4dea6be2dd417";
+  const MASTER_ADMIN_KEY = "UVstudyXproMax";
+
+  const SESSION_KEY = "civicswallah_access_until";
+  const ADMIN_KEY = "civicswallah_admin_access";
+
+  const gate = document.getElementById("key-gate");
+  const protectedSite = document.getElementById("protected-site");
+  const errorBox = document.getElementById("key-error");
+  const generateBtn = document.getElementById("generate-key");
+  const adminToggle = document.getElementById("admin-toggle");
+  const adminPanel = document.getElementById("admin-panel");
+
+  function grantAccess(isAdmin) {
+    if (isAdmin) {
+      localStorage.setItem(ADMIN_KEY, "1");
+      localStorage.removeItem(SESSION_KEY);
+    } else {
+      localStorage.setItem(
+        SESSION_KEY,
+        String(Date.now() + 24 * 60 * 60 * 1000)
+      );
+      localStorage.removeItem(ADMIN_KEY);
+    }
+
+    gate.hidden = true;
+    protectedSite.style.visibility = "visible";
+  }
+
+  // Check return from AroLinks
+  const params = new URLSearchParams(location.search);
+
+  if (params.get("arolinks_return") === "1") {
+    history.replaceState(
+      {},
+      document.title,
+      location.pathname + location.hash
+    );
+
+    grantAccess(false);
+    return;
+  }
+
+  // Check existing session
+  const adminActive = localStorage.getItem(ADMIN_KEY) === "1";
+  const expiry = Number(localStorage.getItem(SESSION_KEY) || 0);
+
+  if (adminActive || expiry > Date.now()) {
+    grantAccess(adminActive);
+  } else {
+    localStorage.removeItem(ADMIN_KEY);
+    localStorage.removeItem(SESSION_KEY);
+
+    gate.hidden = false;
+    protectedSite.style.visibility = "hidden";
+  }
+
+  // Admin panel toggle
+  adminToggle.addEventListener("click", () => {
+    adminPanel.style.display =
+      adminPanel.style.display === "block" ? "none" : "block";
+
+    errorBox.textContent = "";
+  });
+
+  // Admin access
+  document.getElementById("admin-submit").addEventListener("click", () => {
+    const entered =
+      document.getElementById("admin-key-input").value;
+
+    if (entered === MASTER_ADMIN_KEY) {
+      grantAccess(true);
+    } else {
+      errorBox.textContent =
+        "Invalid admin key. Please try again.";
+    }
+  });
+
+  // Generate access key
+  generateBtn.addEventListener("click", async () => {
+    errorBox.textContent = "";
+    generateBtn.disabled = true;
+    generateBtn.textContent = "PLEASE WAIT...";
+
+    try {
+      const returnUrl = new URL(location.href);
+
+      returnUrl.searchParams.set("arolinks_return", "1");
+
+      const apiUrl =
+        "https://arolinks.com/api?api=" +
+        encodeURIComponent(AROLINKS_API_TOKEN) +
+        "&url=" +
+        encodeURIComponent(returnUrl.toString());
+
+      const response = await fetch(apiUrl, {
+        method: "GET"
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          "AroLinks API returned HTTP " + response.status
+        );
+      }
+
+      const data = await response.json();
+
+      const shortUrl =
+        data &&
+        (data.shortenedUrl || data.shortened_url || data.url);
+
+      if (!data || data.status !== "success" || !shortUrl) {
+        throw new Error(
+          "AroLinks did not return a valid short link."
+        );
+      }
+
+      location.href = shortUrl;
+
+    } catch (err) {
+      errorBox.textContent =
+        "Could not connect to AroLinks. Please try again. " +
+        (err && err.message ? err.message : "");
+
+      generateBtn.disabled = false;
+      generateBtn.textContent = "✦ GENERATE KEY";
+    }
+  });
+
+})();
+</script>
+
+</body>
+</html>
