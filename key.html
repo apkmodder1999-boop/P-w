@@ -16,6 +16,7 @@
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     />
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js"></script>
     <style>
       :root {
         --bg-base: #070b12;
@@ -65,9 +66,10 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        justify-content: center;
-        padding: 24px 20px;
+        justify-content: flex-start;
+        padding: 36px 20px 48px;
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
         background:
           radial-gradient(circle at 10% 18%, var(--bg-purple-glow) 0%, transparent 48%),
           radial-gradient(circle at 90% 82%, var(--bg-teal-glow) 0%, transparent 50%),
@@ -80,6 +82,7 @@
 
       .gate-shell {
         width: min(100%, 540px);
+        margin: 0 auto;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -362,7 +365,7 @@
         outline-offset: 2px;
       }
 
-      /* Error State (Explicit icon + text) */
+      /* Error State */
       #key-error {
         display: none;
         margin-top: 14px;
@@ -379,6 +382,189 @@
 
       #key-error.is-visible {
         display: flex;
+      }
+
+      /* Key Generation Tutorial Section */
+      .tut-card {
+        width: 100%;
+        margin-top: 24px;
+        padding: 24px 22px 26px;
+        border-radius: var(--radius-card);
+        background: var(--surface-card);
+        border: 1px solid var(--border-subtle);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+        text-align: center;
+      }
+
+      .tut-header-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+      }
+
+      .tut-header-info {
+        text-align: left;
+      }
+
+      .tut-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 11px;
+        border-radius: 999px;
+        background: rgba(22, 196, 244, 0.12);
+        border: 1px solid rgba(22, 196, 244, 0.28);
+        color: var(--brand-cyan);
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        margin-bottom: 6px;
+      }
+
+      .tut-heading {
+        margin: 0 0 4px;
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        color: var(--hero-blue);
+        text-transform: uppercase;
+      }
+
+      .tut-desc {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.45;
+        color: var(--text-muted);
+      }
+
+      .tut-open-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: var(--radius-control);
+        background: rgba(22, 196, 244, 0.12);
+        border: 1px solid rgba(22, 196, 244, 0.35);
+        color: var(--brand-cyan);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: background 150ms ease, border-color 150ms ease, transform 150ms ease, color 150ms ease;
+      }
+
+      .tut-open-btn:hover {
+        background: rgba(22, 196, 244, 0.22);
+        border-color: rgba(22, 196, 244, 0.6);
+        color: #ffffff;
+        transform: translateY(-1px);
+      }
+
+      .tut-open-btn:active {
+        transform: translateY(0);
+      }
+
+      .tut-video-wrapper {
+        position: relative;
+        width: 100%;
+        max-width: 310px;
+        margin: 0 auto;
+        border-radius: 16px;
+        overflow: hidden;
+        background: #000000;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+        aspect-ratio: 9 / 16;
+      }
+
+      .tut-video {
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: contain;
+        background: #000;
+      }
+
+      .tut-loading-overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: rgba(5, 8, 15, 0.85);
+        color: var(--text-muted);
+        font-size: 13px;
+        pointer-events: none;
+        transition: opacity 200ms ease;
+        padding: 16px;
+        text-align: center;
+      }
+
+      .tut-spinner {
+        width: 32px;
+        height: 32px;
+        border: 3px solid rgba(22, 196, 244, 0.2);
+        border-top-color: var(--brand-cyan);
+        border-radius: 50%;
+        animation: tut-spin 0.8s linear infinite;
+      }
+
+      @keyframes tut-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .tut-actions-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 16px;
+        flex-wrap: wrap;
+      }
+
+      .tut-action-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: var(--radius-control);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: all 150ms ease;
+      }
+
+      .tut-action-primary {
+        background: rgba(128, 179, 255, 0.14);
+        border: 1px solid rgba(128, 179, 255, 0.32);
+        color: var(--hero-blue);
+      }
+
+      .tut-action-primary:hover {
+        background: rgba(128, 179, 255, 0.24);
+        border-color: rgba(128, 179, 255, 0.5);
+        color: #ffffff;
+      }
+
+      .tut-action-secondary {
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-muted);
+      }
+
+      .tut-action-secondary:hover {
+        background: rgba(255, 255, 255, 0.12);
+        color: var(--text-primary);
       }
 
       .gate-footnote {
@@ -510,6 +696,78 @@
           </div>
         </section>
 
+        <!-- Key Generation Tutorial Section -->
+        <section class="tut-card" aria-label="Key Generation Tutorial">
+          <div class="tut-header-top">
+            <div class="tut-header-info">
+              <div class="tut-badge">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+                <span>Video Guide</span>
+              </div>
+              <h2 class="tut-heading">KEY GENERATE TUT</h2>
+              <p class="tut-desc">Showing key tutorial</p>
+            </div>
+            <a
+              href="https://learntopper.in/key/master.m3u8"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="tut-open-btn"
+              title="Open tutorial stream in new tab"
+              aria-label="Open tutorial stream in new tab"
+            >
+              <span>Open in New Tab</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <line x1="10" y1="14" x2="21" y2="3"></line>
+              </svg>
+            </a>
+          </div>
+
+          <div class="tut-video-wrapper">
+            <video
+              id="tutVideo"
+              class="tut-video"
+              playsinline
+              controls
+              preload="metadata"
+            ></video>
+            <div id="tutLoading" class="tut-loading-overlay">
+              <div class="tut-spinner"></div>
+              <span id="tutLoadingText">Loading tutorial video...</span>
+            </div>
+          </div>
+
+          <div class="tut-actions-row">
+            <a
+              href="https://learntopper.in/key/master.m3u8"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="tut-action-link tut-action-primary"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <line x1="10" y1="14" x2="21" y2="3"></line>
+              </svg>
+              <span>Direct Stream URL</span>
+            </a>
+            <a
+              href="./watch.html?fallback=https%3A%2F%2Flearntopper.in%2Fkey%2Fmaster.m3u8&title=Key%20Generation%20Tutorial"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="tut-action-link tut-action-secondary"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="5 3 19 12 5 21 5 3"></polygon>
+              </svg>
+              <span>Watch in Web Player</span>
+            </a>
+          </div>
+        </section>
+
         <p class="gate-footnote">Secure Access · Learn Topper Student Library</p>
       </div>
     </main>
@@ -521,6 +779,23 @@
 
         const VPLINK_API_TOKEN = "b085899dba8c4341a7d4d3ee9845ecc0842d275a";
         const MASTER_ADMIN_KEY = "Lrnt@2026";
+        // Pre-computed SHA-256 for Lrnt@2026: ba8f337421d7e022f38f7eaadc1656bcec0b3815b2a866550d1810f33c911414
+        const ADMIN_PASSCODE_HASH = "ba8f337421d7e022f38f7eaadc1656bcec0b3815b2a866550d1810f33c911414";
+
+        async function computeSha256(str) {
+          try {
+            if (window.crypto && crypto.subtle && typeof crypto.subtle.digest === "function") {
+              const buffer = new TextEncoder().encode(str);
+              const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+              return Array.from(new Uint8Array(hashBuffer))
+                .map((b) => b.toString(16).padStart(2, "0"))
+                .join("");
+            }
+          } catch {
+            // fallback
+          }
+          return "";
+        }
 
         const SESSION_KEY = "learntopper_access_until";
         const SESSION_TOKEN_KEY = "learntopper_session_token";
@@ -674,14 +949,23 @@
         });
 
         // Admin passcode verification
-        function verifyAdminPasscode() {
+        async function verifyAdminPasscode() {
           const entered = adminInput.value.trim();
-          if (entered === MASTER_ADMIN_KEY) {
-            showError("");
-            grantAccessAndEnter(true);
-          } else {
-            showError("Invalid admin passcode. Please try again.");
-            adminInput.select();
+          if (!entered) return;
+          adminSubmit.disabled = true;
+          try {
+            const enteredHash = await computeSha256(entered);
+            if (entered === MASTER_ADMIN_KEY || enteredHash === ADMIN_PASSCODE_HASH) {
+              showError("");
+              grantAccessAndEnter(true);
+            } else {
+              showError("Invalid admin passcode. Please try again.");
+              adminInput.select();
+            }
+          } catch {
+            showError("Verification failed. Please try again.");
+          } finally {
+            adminSubmit.disabled = false;
           }
         }
 
@@ -764,6 +1048,96 @@
             generateBtnLabel.textContent = "Generate Key";
           }
         });
+
+        // Initialize Key Generation Tutorial video stream with robust HLS handling
+        const tutVideo = document.getElementById("tutVideo");
+        const tutLoading = document.getElementById("tutLoading");
+        const TUT_STREAM_URL = "https://learntopper.in/key/master.m3u8";
+
+        async function setupTutPlayer() {
+          if (!tutVideo) return;
+
+          function hideLoader() {
+            if (tutLoading) tutLoading.style.display = "none";
+          }
+
+          function showLoaderError(msg) {
+            if (tutLoading) {
+              tutLoading.style.display = "flex";
+              tutLoading.innerHTML = `<span style="color:var(--danger-text);font-size:13px;line-height:1.5;">${msg}</span>`;
+            }
+          }
+
+          tutVideo.addEventListener("playing", hideLoader);
+          tutVideo.addEventListener("canplay", hideLoader);
+          tutVideo.addEventListener("loadedmetadata", hideLoader);
+
+          // Dynamically ensure Hls is loaded if not already present
+          function loadHlsLibrary() {
+            if (window.Hls && typeof window.Hls.isSupported === "function") {
+              return Promise.resolve(window.Hls);
+            }
+            return new Promise((resolve) => {
+              const existing = document.querySelector('script[src*="hls.js"]');
+              if (existing) {
+                existing.addEventListener("load", () => resolve(window.Hls || null));
+                existing.addEventListener("error", () => resolve(null));
+                setTimeout(() => resolve(window.Hls || null), 1200);
+              } else {
+                const s = document.createElement("script");
+                s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
+                s.onload = () => resolve(window.Hls || null);
+                s.onerror = () => resolve(null);
+                document.head.appendChild(s);
+              }
+            });
+          }
+
+          const HlsClass = await loadHlsLibrary();
+
+          // 1. ALWAYS prefer HLS.js first for Chrome, Edge, Firefox, Brave, Android
+          if (HlsClass && HlsClass.isSupported()) {
+            const hls = new HlsClass({
+              enableWorker: true,
+              lowLatencyMode: false,
+              backBufferLength: 60,
+            });
+            hls.loadSource(TUT_STREAM_URL);
+            hls.attachMedia(tutVideo);
+
+            hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
+              hideLoader();
+            });
+
+            hls.on(HlsClass.Events.ERROR, (event, data) => {
+              if (data.fatal) {
+                switch (data.type) {
+                  case HlsClass.ErrorTypes.NETWORK_ERROR:
+                    hls.startLoad();
+                    break;
+                  case HlsClass.ErrorTypes.MEDIA_ERROR:
+                    hls.recoverMediaError();
+                    break;
+                  default:
+                    hls.destroy();
+                    if (tutVideo.canPlayType("application/vnd.apple.mpegurl")) {
+                      tutVideo.src = TUT_STREAM_URL;
+                    } else {
+                      showLoaderError("Video could not load. Tap 'Open in New Tab' above.");
+                    }
+                    break;
+                }
+              }
+            });
+          } else if (tutVideo.canPlayType("application/vnd.apple.mpegurl")) {
+            // 2. Native Safari iOS/macOS fallback
+            tutVideo.src = TUT_STREAM_URL;
+          } else {
+            showLoaderError("Format not supported. Tap 'Open in New Tab' above.");
+          }
+        }
+
+        setupTutPlayer();
       })();
     </script>
   </body>
