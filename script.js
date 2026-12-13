@@ -5748,6 +5748,7 @@ function initWatchPage() {
     openUrl2ApiBtn: document.getElementById("openUrl2ApiBtn"),
     settingsMenuBackdrop: document.getElementById("settingsMenuBackdrop"),
     settingsMenuCard: document.getElementById("settingsMenuCard"),
+    videoTimeSpan: document.getElementById("videoTimeSpan"),
     currentTimeLabel: document.getElementById("currentTimeLabel"),
     durationLabel: document.getElementById("durationLabel"),
     sleepBadgeText: document.getElementById("sleepBadgeText"),
@@ -5872,6 +5873,18 @@ function initWatchPage() {
     return null;
   }
 
+  function showVideoTime() {
+    if (dom.videoTimeSpan) {
+      dom.videoTimeSpan.style.visibility = "visible";
+    }
+  }
+
+  function hideVideoTime() {
+    if (dom.videoTimeSpan) {
+      dom.videoTimeSpan.style.visibility = "hidden";
+    }
+  }
+
   function setLectureTitle(title) {
     const clean = String(title || "Lecture Video").trim();
     wState.title = clean;
@@ -5899,6 +5912,7 @@ function initWatchPage() {
   }
 
   function showStageLoading(msg = "Loading lecture stream...") {
+    hideVideoTime();
     if (dom.stageError) dom.stageError.style.display = "none";
     if (dom.stageLoadingText) dom.stageLoadingText.textContent = msg;
     if (dom.stageLoading) dom.stageLoading.style.display = "flex";
@@ -5909,6 +5923,7 @@ function initWatchPage() {
   }
 
   function showStageError(message, copyUrl = "") {
+    hideVideoTime();
     hideStageLoading();
     hideTopDownloadBtn();
     if (dom.stageErrorMessage) dom.stageErrorMessage.textContent = message;
@@ -5939,6 +5954,9 @@ function initWatchPage() {
   }
 
   async function destroyWatchPlayers(cleanVideoElement = true) {
+    hideVideoTime();
+    if (dom.currentTimeLabel) dom.currentTimeLabel.textContent = "0:00";
+    if (dom.durationLabel) dom.durationLabel.textContent = "0:00";
     if (wState.nativeTimer) {
       clearTimeout(wState.nativeTimer);
       wState.nativeTimer = null;
@@ -8104,14 +8122,26 @@ function initWatchPage() {
       updatePlayPauseIcon();
       if (wState.sleepMinutes === -1) setSleepTimer(0);
     });
+    const handleVideoLoaded = () => {
+      const dur = dom.video.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        showVideoTime();
+        dom.durationLabel.textContent = formatSeconds(dur);
+        dom.currentTimeLabel.textContent = formatSeconds(dom.video.currentTime || 0);
+      }
+    };
+    dom.video.addEventListener("loadedmetadata", handleVideoLoaded);
+    dom.video.addEventListener("loadeddata", handleVideoLoaded);
+    dom.video.addEventListener("canplay", handleVideoLoaded);
     dom.video.addEventListener("timeupdate", () => {
       const cur = dom.video.currentTime || 0;
       if (cur > 0) {
         wState.lastPlaybackPosition = cur;
       }
       const dur = Number.isFinite(dom.video.duration) && dom.video.duration > 0 ? dom.video.duration : 0;
-      dom.currentTimeLabel.textContent = formatSeconds(cur);
       if (dur > 0) {
+        showVideoTime();
+        dom.currentTimeLabel.textContent = formatSeconds(cur);
         dom.durationLabel.textContent = formatSeconds(dur);
         if (!isScrubbing) {
           const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
@@ -8251,9 +8281,7 @@ function initWatchPage() {
     }
 
     setLectureTitle(wState.title);
-    if (wState.durationText) {
-      dom.durationLabel.textContent = wState.durationText;
-    }
+    hideVideoTime();
 
     const passedHexSub = (params.get("hexSubjectId") || "").trim();
     if (isMongoObjectId(passedHexSub)) {
