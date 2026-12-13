@@ -7,8 +7,6 @@ const API_WORKERS = [
   "https://api.lrnt-api1.workers.dev",
   "https://api.lrnt-api2.workers.dev",
   "https://api.lrnt-api3.workers.dev",
-  "https://api.lrnt-api4.workers.dev",
-  "https://api.lrnt-api5.workers.dev",
 ];
 let apiWorkerCursor = 0;
 const apiWorkerCooldownUntil = new Array(API_WORKERS.length).fill(0);
@@ -17,34 +15,39 @@ function getActiveApiBase() {
   const now = Date.now();
   for (let i = 0; i < API_WORKERS.length; i++) {
     const idx = (apiWorkerCursor + i) % API_WORKERS.length;
-    if (now >= apiWorkerCooldownUntil[idx]) {
+    if (now >= (apiWorkerCooldownUntil[idx] || 0)) {
       apiWorkerCursor = idx;
       return API_WORKERS[idx];
     }
   }
-  return API_WORKERS[apiWorkerCursor];
+  return API_WORKERS[apiWorkerCursor % API_WORKERS.length];
 }
 
 async function fetchWithApiFallback(endpointPath, options = {}) {
   const cleanPath = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
   const now = Date.now();
+  const allCool = API_WORKERS.every((_, i) => (apiWorkerCooldownUntil[i] || 0) > now);
+  if (allCool) {
+    apiWorkerCooldownUntil.fill(0);
+  }
+
   let lastError;
   for (let pass = 0; pass < 2; pass++) {
     for (let attempt = 0; attempt < API_WORKERS.length; attempt++) {
       const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
-      if (pass === 0 && now < apiWorkerCooldownUntil[idx]) continue;
+      if (pass === 0 && now < (apiWorkerCooldownUntil[idx] || 0)) continue;
       const baseUrl = API_WORKERS[idx];
       try {
         const response = await fetch(`${baseUrl}${cleanPath}`, options);
         if (response.status === 429 || response.status >= 500) {
-          apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+          apiWorkerCooldownUntil[idx] = Date.now() + 25 * 1000;
           continue;
         }
         apiWorkerCursor = idx;
         return response;
       } catch (err) {
         lastError = err;
-        apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+        apiWorkerCooldownUntil[idx] = Date.now() + 15 * 1000;
       }
     }
   }
@@ -313,12 +316,18 @@ async function apiGet(endpoint, timeoutMs = 25000) {
   const cleanPath = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
   const maxAttempts = isFullUrl ? 1 : API_WORKERS.length;
   const now = Date.now();
+  if (!isFullUrl) {
+    const allCool = API_WORKERS.every((_, i) => (apiWorkerCooldownUntil[i] || 0) > now);
+    if (allCool) {
+      apiWorkerCooldownUntil.fill(0);
+    }
+  }
   let lastError = null;
 
   for (let pass = 0; pass < (isFullUrl ? 1 : 2); pass++) {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
-      if (!isFullUrl && pass === 0 && now < apiWorkerCooldownUntil[idx]) continue;
+      if (!isFullUrl && pass === 0 && now < (apiWorkerCooldownUntil[idx] || 0)) continue;
       const url = isFullUrl ? endpoint : `${API_WORKERS[idx]}${cleanPath}`;
 
       const controller = new AbortController();
@@ -338,7 +347,7 @@ async function apiGet(endpoint, timeoutMs = 25000) {
         clearTimeout(timer);
 
         if (!isFullUrl && (res.status === 429 || res.status >= 500)) {
-          apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+          apiWorkerCooldownUntil[idx] = Date.now() + 25 * 1000;
           lastError = new Error(`HTTP ${res.status}: ${res.statusText}`);
           continue;
         }
@@ -348,8 +357,8 @@ async function apiGet(endpoint, timeoutMs = 25000) {
         return await res.json();
       } catch (err) {
         clearTimeout(timer);
-        if (!isFullUrl) {
-          apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
+        if (!isFullUrl && (err?.name === "AbortError" || String(err?.message || "").includes("Failed to fetch"))) {
+          apiWorkerCooldownUntil[idx] = Date.now() + 15 * 1000;
         }
         const msg = String(err?.message || "").toLowerCase();
         if (err?.name === "AbortError" || msg.includes("abort") || msg.includes("timeout")) {
@@ -473,7 +482,7 @@ function isAuthOrExpirationError(data, activeUrl) {
     if (data.details === window.Hls.ErrorDetails.KEY_LOAD_TIMEOUT) return true;
     if (
       data.details === window.Hls.ErrorDetails.FRAG_LOAD_ERROR &&
-      (code === 401 || code === 403 || code === 410 || isLikelyExpiredUrl(activeUrl))
+      (code === 401 || code === 403 || code === 410 || isLikelyExpiredUrl(activeUrl) || code === 0)
     ) {
       return true;
     }
@@ -531,7 +540,7 @@ function hideUnplayableOverlay() {
 
 function isBunnyOrTestwaveUrl(url) {
   if (!url) return false;
-  return /bunny-cdn|testwave\.cc|b-cdn\.net|\.de5\.net|qbg|\.(docx|pdf)(\?|#|$)/i.test(
+  return /bunny-cdn|testwave\.cc|b-cdn\.net|\.de5\.net|qbg|cdn\.lrnt|dnurl=|\.(docx|pdf)(\?|#|$)/i.test(
     String(url),
   );
 }
@@ -540,7 +549,7 @@ function unwrapBunnyTargetUrl(workerUrl) {
   if (!workerUrl) return "";
   try {
     const u = new URL(workerUrl, window.location.href);
-    return u.searchParams.get("dnurl") || workerUrl;
+    return u.searchParams.get("dnurl") || u.searchParams.get("url") || workerUrl;
   } catch {
     return workerUrl;
   }
@@ -2188,10 +2197,12 @@ function getBunnyWorkerIndexFromUrl(url) {
 function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerIndex()) {
   let clean = normalizeStreamUrl(targetUrl);
   if (!clean) return "";
+  if (getBunnyWorkerIndexFromUrl(clean) >= 0) {
+    clean = unwrapBunnyTargetUrl(clean);
+  }
   if (clean.includes("/api/stream-proxy?")) {
     clean = unwrapStreamProxyUrl(clean);
   }
-  if (getBunnyWorkerIndexFromUrl(clean) >= 0) return clean;
   const total = BUNNY_CDN_WORKERS.length;
   const idx = ((workerIndex % total) + total) % total;
   const host = BUNNY_CDN_WORKERS[idx] || BUNNY_CDN_WORKERS[0];
@@ -2595,8 +2606,16 @@ async function resolveSubjectHexId(batchId, subjectId) {
   const clean = String(subjectId || "").trim();
   if (!clean) return "";
   if (isMongoObjectId(clean)) return clean;
-  const meta = await resolveSubjectMeta(batchId, clean);
-  return meta.id || clean;
+  try {
+    const metaPromise = resolveSubjectMeta(batchId, clean);
+    const timeoutPromise = new Promise((resolve) =>
+      setTimeout(() => resolve({ id: clean, slug: clean }), 3000),
+    );
+    const meta = await Promise.race([metaPromise, timeoutPromise]);
+    return meta?.id || clean;
+  } catch {
+    return clean;
+  }
 }
 
 async function resolveTopicMeta(
@@ -2704,162 +2723,184 @@ async function fetchStreamUrlPayload(
   batchId,
   subjectId,
   lectureId,
-  timeoutMs = 25000,
-  apiVersion = "url1",
+  timeoutMs = 15000,
+  apiVersion = "url2",
 ) {
-  const version = apiVersion === "url2" ? "url2" : "url1";
-  const routeSuffix = `/${version}/stream`;
+  const preferredVersion = apiVersion === "url1" ? "url1" : "url2";
   const targetId = String(lectureId || "").trim();
+  const subId = String(subjectId || "").trim();
+  const bId = String(batchId || "").trim();
 
-  const params = new URLSearchParams();
-  if (batchId) params.set("batchId", batchId);
-  if (subjectId) params.set("subjectId", subjectId);
-  if (targetId) params.set("childId", targetId);
-
-  const queryStr = params.toString();
-  const proxyUrl = `/api/resolve-stream?api=${version}&${queryStr}`;
-
-  const fetchAttempt = async (targetEndpointUrl) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      try {
-        controller.abort("timeout");
-      } catch {
-        controller.abort();
-      }
-    }, timeoutMs);
-
-    try {
-      const res = await fetch(targetEndpointUrl, {
-        method: "GET",
-        mode: "cors",
-        credentials: "omit",
-        headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.8" },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      const rawText = (await res.text()).trim();
-      const makeApiError = (message, rawBody = rawText) => {
-        const apiErr = new Error(message);
-        apiErr.httpStatus = res.status;
-        apiErr.rawApiResponse = rawBody || `HTTP ${res.status} ${res.statusText || ""}`.trim();
-        return apiErr;
-      };
-
-      if (!res.ok) {
-        throw makeApiError(rawText || `HTTP ${res.status}`);
-      }
-      if (!rawText) {
-        throw makeApiError("Stream resolver returned an empty response", `HTTP ${res.status} (empty body)`);
-      }
-
-      let data = null;
-      if (rawText.startsWith("{") || rawText.startsWith("[")) {
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          data = null;
-        }
-      }
-
-      if (data && typeof data === "object") {
-        if (data.success === false) {
-          throw makeApiError(
-            data.error || data.message || "Stream API returned unsuccessful response",
-            rawText,
-          );
-        }
-        let rawStreamUrl = normalizeStreamUrl(
-          data.video_url ||
-            data.signedUrl ||
-            data.rawTestwaveUrl ||
-            data.bunnyStreamUrl ||
-            data.actualStreamUrl ||
-            data.streamUrl ||
-            data.stream_url ||
-            data.url ||
-            data.data?.url ||
-            data.data?.video_url ||
-            "",
-        );
-        if (rawStreamUrl && version !== "url2" && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
-          rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
-        }
-        if (!rawStreamUrl) {
-          throw makeApiError(
-            data.error || data.message || "Stream resolver returned no stream URL",
-            rawText,
-          );
-        }
-        const isCdn =
-          version === "url2" ||
-          Boolean(data.isTestwaveOrBunny) ||
-          data.streamType === "testwave" ||
-          isBunnyOrTestwaveUrl(rawStreamUrl);
-        return {
-          rawStreamUrl,
-          streamType: data.streamType || (isCdn ? "cdn" : ""),
-          details: data.details || null,
-          isTestwaveOrBunny: isCdn,
-          apiVersion: version,
-        };
-      }
-
-      // Plain-text URL fallback
-      const plainUrl = normalizeStreamUrl(rawText);
-      if (!plainUrl) {
-        throw makeApiError("Stream resolver returned an invalid URL", rawText);
-      }
-      const isPlainCdn = version === "url2" || isBunnyOrTestwaveUrl(plainUrl);
-      return {
-        rawStreamUrl: plainUrl,
-        streamType: isPlainCdn ? "cdn" : "",
-        details: null,
-        isTestwaveOrBunny: isPlainCdn,
-        apiVersion: version,
-      };
-    } catch (err) {
-      clearTimeout(timer);
-      throw err;
+  const buildQuery = () => {
+    const params = new URLSearchParams();
+    if (bId) params.set("batchId", bId);
+    if (subId) {
+      params.set("subjectId", subId);
+      params.set("subId", subId);
     }
+    if (targetId) {
+      params.set("childId", targetId);
+      params.set("scheduleId", targetId);
+    }
+    return params.toString();
   };
 
-  let lastDirectErr = null;
-  const now = Date.now();
-  for (let pass = 0; pass < 2; pass++) {
-    for (let attempt = 0; attempt < API_WORKERS.length; attempt++) {
-      const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
-      if (pass === 0 && now < apiWorkerCooldownUntil[idx]) continue;
-      const directUrl = `${API_WORKERS[idx]}${routeSuffix}?${queryStr}`;
-      try {
-        const result = await fetchAttempt(directUrl);
-        apiWorkerCursor = idx;
-        return result;
-      } catch (err) {
-        lastDirectErr = err;
-        const status = err?.httpStatus || 0;
-        if (status === 0 || status === 429 || status >= 500) {
-          apiWorkerCooldownUntil[idx] = Date.now() + 30 * 1000;
-          continue;
+  const queryStr = buildQuery();
+
+  const queryWorkerVersion = async (versionToTry) => {
+    const routeSuffix = `/${versionToTry}/stream`;
+    const now = Date.now();
+    const allCooled = API_WORKERS.every((_, i) => (apiWorkerCooldownUntil[i] || 0) > now);
+    if (allCooled) {
+      apiWorkerCooldownUntil.fill(0);
+    }
+
+    let lastWorkerErr = null;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let attempt = 0; attempt < API_WORKERS.length; attempt++) {
+        const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
+        if (pass === 0 && now < (apiWorkerCooldownUntil[idx] || 0)) continue;
+        const targetEndpointUrl = `${API_WORKERS[idx]}${routeSuffix}?${queryStr}`;
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+          try {
+            controller.abort("timeout");
+          } catch {
+            controller.abort();
+          }
+        }, timeoutMs);
+
+        try {
+          const res = await fetch(targetEndpointUrl, {
+            method: "GET",
+            mode: "cors",
+            credentials: "omit",
+            headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.8" },
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+
+          const rawText = (await res.text()).trim();
+          if (!res.ok) {
+            const err = new Error(rawText || `HTTP ${res.status}`);
+            err.httpStatus = res.status;
+            err.rawApiResponse = rawText;
+            throw err;
+          }
+          if (!rawText) {
+            const err = new Error("Stream resolver returned an empty response");
+            err.httpStatus = res.status;
+            throw err;
+          }
+
+          let data = null;
+          if (rawText.startsWith("{") || rawText.startsWith("[")) {
+            try {
+              data = JSON.parse(rawText);
+            } catch {
+              data = null;
+            }
+          }
+
+          let rawStreamUrl = "";
+          let streamType = "";
+          let details = null;
+
+          if (data && typeof data === "object") {
+            if (data.success === false) {
+              const err = new Error(
+                data.error || data.message || "Stream API returned unsuccessful response",
+              );
+              err.rawApiResponse = rawText;
+              throw err;
+            }
+            rawStreamUrl = normalizeStreamUrl(
+              data.video_url ||
+                data.signedUrl ||
+                data.rawTestwaveUrl ||
+                data.bunnyStreamUrl ||
+                data.actualStreamUrl ||
+                data.streamUrl ||
+                data.stream_url ||
+                data.url ||
+                data.data?.url ||
+                data.data?.video_url ||
+                data.data?.signedUrl ||
+                data.data?.streamUrl ||
+                "",
+            );
+            details = data.details || null;
+            streamType = data.streamType || "";
+          } else {
+            rawStreamUrl = normalizeStreamUrl(rawText);
+          }
+
+          if (!rawStreamUrl) {
+            const err = new Error("Stream resolver returned no stream URL");
+            err.rawApiResponse = rawText;
+            throw err;
+          }
+
+          if (rawStreamUrl && versionToTry !== "url2" && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
+            rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
+          }
+
+          const isCdn =
+            versionToTry === "url2" ||
+            Boolean(data?.isTestwaveOrBunny) ||
+            streamType === "testwave" ||
+            isBunnyOrTestwaveUrl(rawStreamUrl);
+
+          apiWorkerCursor = idx;
+          return {
+            rawStreamUrl,
+            streamType: streamType || (isCdn ? "cdn" : ""),
+            details,
+            isTestwaveOrBunny: isCdn,
+            apiVersion: versionToTry,
+          };
+        } catch (err) {
+          clearTimeout(timer);
+          lastWorkerErr = err;
+          const status = err?.httpStatus || 0;
+          if (status === 0 || status === 429 || status >= 500) {
+            apiWorkerCooldownUntil[idx] = Date.now() + 20 * 1000;
+          }
         }
-        // For non-retryable 4xx (except 429), still try remaining workers just in case
-        apiWorkerCooldownUntil[idx] = Date.now() + 10 * 1000;
+      }
+    }
+    throw lastWorkerErr || new Error(`All stream workers failed for /${versionToTry}/stream`);
+  };
+
+  // Primary /url2 attempt with automatic /url1 fallback
+  if (preferredVersion === "url2") {
+    try {
+      return await queryWorkerVersion("url2");
+    } catch (url2Err) {
+      console.warn("Primary /url2/stream failed, attempting /url1/stream fallback:", url2Err);
+      try {
+        return await queryWorkerVersion("url1");
+      } catch {
+        throw url2Err;
       }
     }
   }
 
-  // If all direct API workers failed, try server proxy fallback
+  // Explicit /url1 request with automatic /url2 fallback
   try {
-    return await fetchAttempt(proxyUrl);
-  } catch {
-    if (lastDirectErr && !lastDirectErr.rawApiResponse) {
-      lastDirectErr.rawApiResponse = lastDirectErr.message || String(lastDirectErr);
+    return await queryWorkerVersion("url1");
+  } catch (url1Err) {
+    console.warn("Requested /url1/stream failed, attempting /url2/stream fallback:", url1Err);
+    try {
+      return await queryWorkerVersion("url2");
+    } catch {
+      throw url1Err;
     }
-    throw lastDirectErr || new Error("All stream API fallback workers failed.");
   }
 }
 
-function getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion = "url1") {
+function getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion = "url2") {
   return `${apiVersion}::${batchId || ""}::${subjectId || ""}::${lectureId || ""}`;
 }
 
@@ -2883,7 +2924,7 @@ function resolveAndFetchStreamUrl(
   lectureId,
   timeoutMs = 20000,
   forceRefresh = false,
-  apiVersion = "url1",
+  apiVersion = "url2",
 ) {
   const cacheKey = getStreamUrlCacheKey(batchId, subjectId, lectureId, apiVersion);
   if (!forceRefresh) {
@@ -5800,7 +5841,7 @@ function initWatchPage() {
     }
     if (dom.openSignApiBtn) {
       if (wState.batchId && wState.lectureId) {
-        const signApiUrl = `https://apipw.cc.cd/url1/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
+        const signApiUrl = `https://api.lrnt-api1.workers.dev/url1/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
         dom.openSignApiBtn.href = signApiUrl;
         dom.openSignApiBtn.style.display = "inline-flex";
       } else {
@@ -5809,7 +5850,7 @@ function initWatchPage() {
     }
     if (dom.openUrl2ApiBtn) {
       if (wState.batchId && wState.lectureId) {
-        const url2ApiUrl = `https://apipw.cc.cd/url2/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
+        const url2ApiUrl = `https://api.lrnt-api1.workers.dev/url2/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&scheduleId=${encodeURIComponent(wState.lectureId)}&childId=${encodeURIComponent(wState.lectureId)}`;
         dom.openUrl2ApiBtn.href = url2ApiUrl;
         dom.openUrl2ApiBtn.style.display = "inline-flex";
       } else {
@@ -6971,9 +7012,20 @@ function initWatchPage() {
 
     const sub = hexSubjectId || subjectId;
     try {
-      const res = await fetchWithApiFallback(
-        `/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
-      );
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        try { controller.abort(); } catch {}
+      }, 5000);
+      let res;
+      try {
+        res = await fetch(
+          `${API_WORKERS[0]}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
+          { signal: controller.signal, headers: { Accept: "application/json" } },
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       const data = json?.data || {};
 
@@ -7041,7 +7093,20 @@ function initWatchPage() {
     const endpoint = `/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/slides`;
 
     try {
-      const res = await fetchWithApiFallback(endpoint);
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        try { controller.abort(); } catch {}
+      }, 5000);
+      let res;
+      try {
+        res = await fetch(`${API_WORKERS[0]}${endpoint}`, {
+          signal: controller.signal,
+          headers: { Accept: "application/json" },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       const data = json?.data || {};
       const rawSlides = Array.isArray(data.slides) ? data.slides : [];
@@ -8124,8 +8189,10 @@ function initWatchPage() {
     }
 
     startLecturePlayback(false);
-    fetchScheduleDetailsAndAttachments();
-    fetchLectureSlides();
+    if (dom.resourcePanel || dom.resourceBody) {
+      fetchScheduleDetailsAndAttachments();
+      fetchLectureSlides();
+    }
   })();
 }
 
