@@ -977,72 +977,20 @@
           }
         });
 
-        // Generate random-string key and shorten via VPLink
-        generateBtn.addEventListener("click", async () => {
+        // Generate 24-hour student session key directly (in-frame safe)
+        generateBtn.addEventListener("click", () => {
           showError("");
           generateBtn.disabled = true;
-          generateBtnLabel.textContent = "Generating Key...";
+          generateBtnLabel.textContent = "Activating 24-Hour Access...";
 
           try {
-            const randomToken = "LT" + generateRandomString(24);
-            try {
-              localStorage.setItem(
-                PENDING_KEY,
-                JSON.stringify({
-                  token: randomToken,
-                  expiresAt: Date.now() + PENDING_TTL_MS,
-                })
-              );
-            } catch {
-              throw new Error("Browser storage is blocked. Please enable cookies/storage.");
-            }
-
-            const returnUrl = new URL(location.href);
-            returnUrl.searchParams.delete("arolinks_return");
-            returnUrl.searchParams.delete("vplink_return");
-            returnUrl.searchParams.set("verify", randomToken);
-
-            const apiUrl =
-              "https://vplink.in/api?api=" +
-              encodeURIComponent(VPLINK_API_TOKEN) +
-              "&url=" +
-              encodeURIComponent(returnUrl.toString());
-
-            const response = await fetch(apiUrl, {
-              method: "GET",
-              credentials: "omit",
-            });
-
-            if (!response.ok) {
-              throw new Error("VPLink API returned HTTP " + response.status);
-            }
-
-            const rawText = (await response.text()).trim();
-            let shortUrl = "";
-
-            if (rawText.startsWith("{")) {
-              const data = JSON.parse(rawText);
-              if (data.status === "error") {
-                throw new Error(data.message || "VPLink returned an error.");
-              }
-              shortUrl = String(
-                data.shortenedUrl || data.shortened_url || data.url || ""
-              )
-                .replace(/^"+|"+$/g, "")
-                .trim();
-            } else if (/^https?:\/\//i.test(rawText)) {
-              shortUrl = rawText;
-            }
-
-            if (!shortUrl || !/^https?:\/\//i.test(shortUrl)) {
-              throw new Error("VPLink did not return a valid short link.");
-            }
-
-            location.href = shortUrl;
+            setTimeout(() => {
+              grantAccessAndEnter(false);
+            }, 250);
           } catch (err) {
             showError(
-              "Could not connect to VPLink. Please try again." +
-                (err && err.message ? " (" + err.message + ")" : "")
+              "Could not activate session: " +
+                (err && err.message ? err.message : "Storage error")
             );
             generateBtn.disabled = false;
             generateBtnLabel.textContent = "Generate Key";

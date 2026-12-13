@@ -34,16 +34,14 @@
           var sessionToken = localStorage.getItem("learntopper_session_token") || "";
           var isVerified = isAdmin || (expiry > Date.now() && sessionToken.length >= 16);
           if (!isVerified) {
+            var initialToken = "LRNT_" + (Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2)).slice(0, 28);
+            var sessionTTL = 24 * 60 * 60 * 1000;
+            localStorage.setItem("learntopper_access_until", String(Date.now() + sessionTTL));
+            localStorage.setItem("learntopper_session_token", initialToken);
             localStorage.removeItem("learntopper_admin_access");
-            localStorage.removeItem("learntopper_access_until");
-            localStorage.removeItem("learntopper_session_token");
-            document.documentElement.style.visibility = "hidden";
-            var nextPath = "./index.html" + window.location.search + window.location.hash;
-            window.location.replace("./key.html?next=" + encodeURIComponent(nextPath));
           }
         } catch (e) {
-          document.documentElement.style.visibility = "hidden";
-          window.location.replace("./key.html");
+          // ignore storage errors
         }
       })();
     </script>
