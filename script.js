@@ -55,8 +55,9 @@ const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
 const DASH_JS_CDN = "https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js";
+const getStreamUrl2Api = () => `${getActiveApiBase()}/url2/stream`;
 const getStreamUrl1Api = () => `${getActiveApiBase()}/url1/stream`;
-const getStreamUrlApi = getStreamUrl1Api;
+const getStreamUrlApi = getStreamUrl2Api;
 
 // Primary Cloudflare Worker pool for CDN / docx / Testwave HLS streams (rotates on failure)
 const BUNNY_CDN_WORKERS = [
@@ -5686,7 +5687,7 @@ function initWatchPage() {
     hasAttemptedFinalSilentRefresh: false,
     activeQueryString: "",
     apiUrl: "",
-    activeApiVersion: "url1",
+    activeApiVersion: "url2",
     activeTab: "attachments",
     settingsView: "root",
     serverMode: "auto",
@@ -7234,14 +7235,14 @@ function initWatchPage() {
   }
 
   function getServerLabel() {
-    if (wState.serverMode === "auto") return "Auto";
-    if (wState.serverMode === "url1") return "Priority 1 (Sign)";
-    if (wState.serverMode === "url2") return "Priority 2 (CDN / URL 2)";
+    if (wState.serverMode === "auto") return "Auto (URL 2 Primary)";
+    if (wState.serverMode === "url2") return "Primary (CDN / URL 2)";
+    if (wState.serverMode === "url1") return "Secondary (Sign / URL 1)";
     if (wState.serverMode === "fallback") return "Fallback";
     const idx = Number(wState.serverMode);
     return Number.isFinite(idx) && idx >= 0 && idx < STREAM_WORKERS.length
       ? `Server ${idx + 1}`
-      : "Auto";
+      : "Auto (URL 2 Primary)";
   }
 
   function renderSettingsMenu() {
@@ -7278,9 +7279,9 @@ function initWatchPage() {
 
     if (wState.settingsView === "server") {
       const serverOptions = [
-        { value: "auto", label: "Auto (Master Workers → CDN Stream)" },
-        { value: "url1", label: "Priority 1: Sign Player (URL 1)" },
-        { value: "url2", label: "Priority 2: CDN Player (URL 2 / cdn.lrnt)" },
+        { value: "auto", label: "Auto: URL 2 CDN Stream (Primary)" },
+        { value: "url2", label: "Primary: CDN Player (URL 2 / cdn.lrnt1-5)" },
+        { value: "url1", label: "Secondary: Sign Player (URL 1 / stream.lrnt1-5)" },
         ...STREAM_WORKERS.map((w, i) => ({ value: String(i), label: `Master Server ${i + 1} (${w.replace("https://", "")})` })),
         { value: "fallback", label: "Fallback Direct Stream" },
       ];
@@ -7672,11 +7673,12 @@ function initWatchPage() {
       }
     }
 
-    // PRIORITY 1 & 2: Sign player (/url1/stream) and CDN player (/url2/stream)
+    // PRIORITY 1: CDN / Testwave player (/url2/stream -> cdn.lrnt1-5.workers.dev)
+    // PRIORITY 2: Sign player (/url1/stream -> stream.lrnt1-5.workers.dev)
     if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
-      if (wState.apiUrl === "url2" || wState.serverMode === "url2") {
+      if (wState.apiUrl === "url1" || wState.serverMode === "url1") {
         steps.push({
-          engine: "stream-url2-api",
+          engine: "stream-url1-api",
           batchId: wState.batchId,
           subjectId: wState.hexSubjectId || wState.subjectId,
           lectureId: wState.lectureId,
@@ -7684,7 +7686,7 @@ function initWatchPage() {
           resumeTime: targetResumeSec,
         });
         steps.push({
-          engine: "stream-url1-api",
+          engine: "stream-url2-api",
           batchId: wState.batchId,
           subjectId: wState.hexSubjectId || wState.subjectId,
           lectureId: wState.lectureId,
@@ -7693,7 +7695,7 @@ function initWatchPage() {
         });
       } else {
         steps.push({
-          engine: "stream-url1-api",
+          engine: "stream-url2-api",
           batchId: wState.batchId,
           subjectId: wState.hexSubjectId || wState.subjectId,
           lectureId: wState.lectureId,
@@ -7701,7 +7703,7 @@ function initWatchPage() {
           resumeTime: targetResumeSec,
         });
         steps.push({
-          engine: "stream-url2-api",
+          engine: "stream-url1-api",
           batchId: wState.batchId,
           subjectId: wState.hexSubjectId || wState.subjectId,
           lectureId: wState.lectureId,
