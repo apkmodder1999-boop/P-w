@@ -60,30 +60,30 @@ const getStreamUrlApi = getStreamUrl1Api;
 
 // Primary Cloudflare Worker pool for CDN / docx / Testwave HLS streams (rotates on failure)
 const BUNNY_CDN_WORKERS = [
+  "https://cdn.lrnt1.workers.dev",
   "https://cdn.lrnt2.workers.dev",
   "https://cdn.lrnt3.workers.dev",
   "https://cdn.lrnt4.workers.dev",
   "https://cdn.lrnt5.workers.dev",
-  "https://cdn.lrnt1.workers.dev",
 ];
 const LECTURE_DOWNLOADER_BASE = "https://learntopper.in/downloader?";
 const STREAM_PROXY_HOSTS = [
+  "https://stream.lrnt1.workers.dev",
   "https://stream.lrnt2.workers.dev",
   "https://stream.lrnt3.workers.dev",
   "https://stream.lrnt4.workers.dev",
   "https://stream.lrnt5.workers.dev",
-  "https://stream.lrnt1.workers.dev",
 ];
 const DPP_QUIZ_API_BASE = "https://s4-cdn.samfygros.com/start-dpp-test/api.php";
 // Primary HLS streaming worker pool (decodes playlists, fixes video/mp2t & CORS/Range)
 const EXTERNAL_PLAYER_ENABLED = false;
 const EXTERNAL_PLAYER_BASE = "https://pwplayer.ai.studio/";
 const STREAM_WORKERS = [
+  "https://1.lrnt1.workers.dev",
   "https://1.lrnt2.workers.dev",
   "https://1.lrnt3.workers.dev",
   "https://1.lrnt4.workers.dev",
   "https://1.lrnt5.workers.dev",
-  "https://1.lrnt1.workers.dev",
 ];
 const streamWorkerCooldownUntil = new Array(STREAM_WORKERS.length).fill(0);
 let streamWorkerCursor = 0;
@@ -392,6 +392,109 @@ function normalizeStreamUrl(rawUrl) {
   if (/^https?:\/\//i.test(s) || s.startsWith("/")) return s;
   return `https://${s.replace(/^\/+/, "")}`;
 }
+
+function parseStreamUrlExpiry(url) {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const parsed = new URL(url, window.location.href);
+    const searchParams = parsed.searchParams;
+
+    // 1. Direct query parameters (Expires, exp, expires, expires_at, valid_until)
+    const expParam =
+      searchParams.get("Expires") ||
+      searchParams.get("expires") ||
+      searchParams.get("exp") ||
+      searchParams.get("expires_at") ||
+      searchParams.get("valid_until");
+
+    if (expParam) {
+      const num = Number(expParam);
+      if (Number.isFinite(num) && num > 0) {
+        return num < 10000000000 ? num * 1000 : num;
+      }
+    }
+
+    // 2. CloudFront Policy parameter (Base64 containing JSON with AWS:EpochTime)
+    const policy = searchParams.get("Policy");
+    if (policy) {
+      try {
+        const stdB64 = policy.replace(/-/g, "+").replace(/_/g, "/").replace(/~/g, "=");
+        const decoded = atob(stdB64);
+        const json = JSON.parse(decoded);
+        const epochTime = json?.Statement?.[0]?.Condition?.DateLessThan?.["AWS:EpochTime"];
+        const num = Number(epochTime);
+        if (Number.isFinite(num) && num > 0) {
+          return num < 10000000000 ? num * 1000 : num;
+        }
+      } catch {
+        // ignore policy decode failure
+      }
+    }
+
+    // 3. Worker proxy wrapper: check dnurl / url parameter
+    const innerUrl = searchParams.get("dnurl") || searchParams.get("url");
+    if (innerUrl && innerUrl !== url) {
+      return parseStreamUrlExpiry(innerUrl);
+    }
+
+    // 4. JWT token parameter if present
+    const token = searchParams.get("token");
+    if (token && token.includes(".")) {
+      try {
+        const parts = token.split(".");
+        if (parts.length >= 2) {
+          const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+          if (payload && typeof payload.exp === "number") {
+            return payload.exp < 10000000000 ? payload.exp * 1000 : payload.exp;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function isLikelyExpiredUrl(url) {
+  const expiry = parseStreamUrlExpiry(url);
+  return expiry !== null && Date.now() >= expiry - 5000;
+}
+
+function isAuthOrExpirationError(data, activeUrl) {
+  if (!data) return false;
+  const code = Number(data?.response?.code || data?.response?.status || 0);
+  if (code === 401 || code === 403 || code === 410) return true;
+  if (window.Hls && window.Hls.ErrorDetails) {
+    if (data.details === window.Hls.ErrorDetails.KEY_LOAD_ERROR) return true;
+    if (data.details === window.Hls.ErrorDetails.KEY_LOAD_TIMEOUT) return true;
+    if (
+      data.details === window.Hls.ErrorDetails.FRAG_LOAD_ERROR &&
+      (code === 401 || code === 403 || code === 410 || isLikelyExpiredUrl(activeUrl))
+    ) {
+      return true;
+    }
+    if (
+      data.details === window.Hls.ErrorDetails.LEVEL_LOAD_ERROR &&
+      (code === 401 || code === 403 || code === 410 || isLikelyExpiredUrl(activeUrl))
+    ) {
+      return true;
+    }
+    if (
+      data.details === window.Hls.ErrorDetails.MANIFEST_LOAD_ERROR &&
+      (code === 401 || code === 403 || code === 410 || isLikelyExpiredUrl(activeUrl))
+    ) {
+      return true;
+    }
+  }
+  if (isLikelyExpiredUrl(activeUrl) && (data.fatal || data.type === (window.Hls?.ErrorTypes?.NETWORK_ERROR || "networkError"))) {
+    return true;
+  }
+  return false;
+}
+
 
 async function copyTextToClipboard(text) {
   if (!text) return false;
@@ -2094,7 +2197,7 @@ function buildBunnyWorkerUrl(targetUrl, workerIndex = pickInitialBunnyWorkerInde
   return `${host}/stream.m3u8?dnurl=${encodeURIComponent(clean)}`;
 }
 
-function buildBunnyPlaybackSteps(rawBunnyUrl) {
+function buildBunnyPlaybackSteps(rawBunnyUrl, resumeTime = -1) {
   const steps = [];
   const workerIdx = pickInitialBunnyWorkerIndex();
   // HLS direct steps across all 5 cdn.lrntX.workers.dev mirrors
@@ -2108,6 +2211,7 @@ function buildBunnyPlaybackSteps(rawBunnyUrl) {
       workerIndex: idx,
       isCdnWorker: true,
       longFragTimeout: true,
+      resumeTime: resumeTime > 0 ? resumeTime : -1,
     });
   }
   // Safari/iOS native HLS fallback across the worker pool
@@ -2121,6 +2225,7 @@ function buildBunnyPlaybackSteps(rawBunnyUrl) {
       workerIndex: idx,
       isCdnWorker: true,
       longFragTimeout: true,
+      resumeTime: resumeTime > 0 ? resumeTime : -1,
     });
   }
   return steps;
@@ -2216,8 +2321,20 @@ function convertM3u8ToMpdUrl(url) {
 function appendQueryToSegment(url, query) {
   if (!url || !query) return url;
   const clean = query.startsWith("?") ? query.slice(1) : query;
-  if (!clean || url.includes("Signature=") || url.includes(clean)) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}${clean}`;
+  if (!clean) return url;
+  try {
+    const parsed = new URL(url, window.location.href);
+    const incomingParams = new URLSearchParams(clean);
+    for (const [k, v] of incomingParams.entries()) {
+      parsed.searchParams.set(k, v);
+    }
+    return parsed.toString();
+  } catch {
+    if (url.includes("Signature=") && clean.includes("Signature=")) {
+      return url.replace(/\?.*$/, `?${clean}`);
+    }
+    return `${url}${url.includes("?") ? "&" : "?"}${clean}`;
+  }
 }
 
 
@@ -2587,8 +2704,10 @@ async function fetchStreamUrlPayload(
   subjectId,
   lectureId,
   timeoutMs = 25000,
+  apiVersion = "url1",
 ) {
-  const routeSuffix = "/url1/stream";
+  const version = apiVersion === "url2" ? "url2" : "url1";
+  const routeSuffix = `/${version}/stream`;
   const targetId = String(lectureId || "").trim();
 
   const params = new URLSearchParams();
@@ -2597,7 +2716,7 @@ async function fetchStreamUrlPayload(
   if (targetId) params.set("childId", targetId);
 
   const queryStr = params.toString();
-  const proxyUrl = `/api/resolve-stream?api=url1&${queryStr}`;
+  const proxyUrl = `/api/resolve-stream?api=${version}&${queryStr}`;
 
   const fetchAttempt = async (targetEndpointUrl) => {
     const controller = new AbortController();
@@ -2662,7 +2781,7 @@ async function fetchStreamUrlPayload(
             data.data?.video_url ||
             "",
         );
-        if (rawStreamUrl && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
+        if (rawStreamUrl && version !== "url2" && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
           rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
         }
         if (!rawStreamUrl) {
@@ -2672,6 +2791,7 @@ async function fetchStreamUrlPayload(
           );
         }
         const isCdn =
+          version === "url2" ||
           Boolean(data.isTestwaveOrBunny) ||
           data.streamType === "testwave" ||
           isBunnyOrTestwaveUrl(rawStreamUrl);
@@ -2680,7 +2800,7 @@ async function fetchStreamUrlPayload(
           streamType: data.streamType || (isCdn ? "cdn" : ""),
           details: data.details || null,
           isTestwaveOrBunny: isCdn,
-          apiVersion: "url1",
+          apiVersion: version,
         };
       }
 
@@ -2689,13 +2809,13 @@ async function fetchStreamUrlPayload(
       if (!plainUrl) {
         throw makeApiError("Stream resolver returned an invalid URL", rawText);
       }
-      const isPlainCdn = isBunnyOrTestwaveUrl(plainUrl);
+      const isPlainCdn = version === "url2" || isBunnyOrTestwaveUrl(plainUrl);
       return {
         rawStreamUrl: plainUrl,
         streamType: isPlainCdn ? "cdn" : "",
         details: null,
         isTestwaveOrBunny: isPlainCdn,
-        apiVersion: "url1",
+        apiVersion: version,
       };
     } catch (err) {
       clearTimeout(timer);
@@ -5558,6 +5678,15 @@ function initWatchPage() {
     returnHash: "",
     lastSavedProgressAt: 0,
     restoredResumeOnce: false,
+    lastPlaybackPosition: 0,
+    proactiveRefreshTimer: null,
+    prefetchedFreshStreamUrl: "",
+    isSilentlyRefreshing: false,
+    lastSilentRefreshAt: 0,
+    hasAttemptedFinalSilentRefresh: false,
+    activeQueryString: "",
+    apiUrl: "",
+    activeApiVersion: "url1",
     activeTab: "attachments",
     settingsView: "root",
     serverMode: "auto",
@@ -5678,12 +5807,18 @@ function initWatchPage() {
       }
     }
     if (dom.openUrl2ApiBtn) {
-      dom.openUrl2ApiBtn.style.display = "none";
+      if (wState.batchId && wState.lectureId) {
+        const url2ApiUrl = `https://apipw.cc.cd/url2/stream?batchId=${encodeURIComponent(wState.batchId)}&subjectId=${encodeURIComponent(wState.hexSubjectId || wState.subjectId || "")}&childId=${encodeURIComponent(wState.lectureId)}`;
+        dom.openUrl2ApiBtn.href = url2ApiUrl;
+        dom.openUrl2ApiBtn.style.display = "inline-flex";
+      } else {
+        dom.openUrl2ApiBtn.style.display = "none";
+      }
     }
     if (dom.stageError) dom.stageError.style.display = "flex";
   }
 
-  async function destroyWatchPlayers() {
+  async function destroyWatchPlayers(cleanVideoElement = true) {
     if (wState.nativeTimer) {
       clearTimeout(wState.nativeTimer);
       wState.nativeTimer = null;
@@ -5704,7 +5839,7 @@ function initWatchPage() {
       }
       wState.shakaInstance = null;
     }
-    if (dom.video) {
+    if (cleanVideoElement && dom.video) {
       try {
         dom.video.pause();
         dom.video.removeAttribute("src");
@@ -5715,10 +5850,138 @@ function initWatchPage() {
     }
   }
 
-  function buildWatchGenericSteps(rawUrl) {
+  function scheduleProactiveTokenRefresh(url) {
+    if (wState.proactiveRefreshTimer) {
+      clearTimeout(wState.proactiveRefreshTimer);
+      wState.proactiveRefreshTimer = null;
+    }
+    if (!wState.batchId || !wState.lectureId || !url) return;
+    const expiryMs = parseStreamUrlExpiry(url);
+    if (!expiryMs || expiryMs <= Date.now()) return;
+
+    const msUntilExpiry = expiryMs - Date.now();
+    let delayMs = Math.max(4000, msUntilExpiry - 75000);
+    if (msUntilExpiry < 120000) {
+      delayMs = Math.max(4000, Math.floor(msUntilExpiry * 0.65));
+    }
+
+    wState.proactiveRefreshTimer = setTimeout(async () => {
+      try {
+        if (!wState.batchId || !wState.lectureId) return;
+        const hexSub = wState.hexSubjectId || wState.subjectId;
+        streamUrlCache.delete(getStreamUrlCacheKey(wState.batchId, wState.subjectId, wState.lectureId, "url1"));
+        streamUrlCache.delete(getStreamUrlCacheKey(wState.batchId, wState.subjectId, wState.lectureId, "url2"));
+        const reqApi = wState.activeApiVersion || (wState.apiUrl === "url2" ? "url2" : "url1");
+        let resolved;
+        try {
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 15000, reqApi);
+        } catch (firstErr) {
+          if (wState.subjectId && wState.subjectId !== hexSub) {
+            resolved = await fetchStreamUrlPayload(wState.batchId, wState.subjectId, wState.lectureId, 15000, reqApi);
+          } else {
+            const altApi = reqApi === "url1" ? "url2" : "url1";
+            resolved = await fetchStreamUrlPayload(wState.batchId, hexSub || wState.subjectId, wState.lectureId, 15000, altApi);
+          }
+        }
+        const freshUrl = normalizeStreamUrl(resolved?.rawStreamUrl);
+        if (freshUrl) {
+          wState.prefetchedFreshStreamUrl = freshUrl;
+          wState.cachedStreamUrl = freshUrl;
+          try {
+            const parsed = new URL(freshUrl);
+            wState.activeQueryString = parsed.search;
+          } catch {}
+          scheduleProactiveTokenRefresh(freshUrl);
+        }
+      } catch {
+        // Proactive prefetch failed silently
+      }
+    }, delayMs);
+  }
+
+  async function triggerSilentStreamRefresh(reason = "expired_token", optionalSavedPos = -1) {
+    if (wState.isSilentlyRefreshing) return;
+    const now = Date.now();
+    if (now - wState.lastSilentRefreshAt < 2500) return;
+    wState.isSilentlyRefreshing = true;
+    wState.lastSilentRefreshAt = now;
+
+    // 1. Capture exact current timestamp
+    let curSec = optionalSavedPos;
+    if (!Number.isFinite(curSec) || curSec <= 0) {
+      curSec = Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+        ? dom.video.currentTime
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : readSavedWatchProgress());
+    }
+    curSec = Math.max(0, curSec);
+    wState.lastPlaybackPosition = curSec;
+    if (curSec > 5) saveWatchProgress(curSec, dom.video.duration || 0);
+
+    // 2. Do not show error screen - show subtle loading feedback
+    if (dom.stageError) dom.stageError.style.display = "none";
+    showStageLoading("Refreshing stream session...");
+    showToast("Session refreshed — resuming...");
+
+    try {
+      // 3. Clear cached stream URL so we get a fresh signed URL from API
+      streamUrlCache.delete(getStreamUrlCacheKey(wState.batchId, wState.subjectId, wState.lectureId, "url1"));
+      streamUrlCache.delete(getStreamUrlCacheKey(wState.batchId, wState.subjectId, wState.lectureId, "url2"));
+      wState.cachedStreamUrl = "";
+
+      let freshUrl = "";
+      if (
+        wState.prefetchedFreshStreamUrl &&
+        (!parseStreamUrlExpiry(wState.prefetchedFreshStreamUrl) ||
+          parseStreamUrlExpiry(wState.prefetchedFreshStreamUrl) > Date.now() + 30000)
+      ) {
+        freshUrl = wState.prefetchedFreshStreamUrl;
+        wState.prefetchedFreshStreamUrl = "";
+      } else {
+        const hexSub = wState.hexSubjectId || wState.subjectId;
+        const reqApi = wState.activeApiVersion || (wState.apiUrl === "url2" ? "url2" : "url1");
+        let resolved;
+        try {
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 15000, reqApi);
+        } catch (firstErr) {
+          if (wState.subjectId && wState.subjectId !== hexSub) {
+            resolved = await fetchStreamUrlPayload(wState.batchId, wState.subjectId, wState.lectureId, 15000, reqApi);
+          } else {
+            const altApi = reqApi === "url1" ? "url2" : "url1";
+            resolved = await fetchStreamUrlPayload(wState.batchId, hexSub || wState.subjectId, wState.lectureId, 15000, altApi);
+          }
+        }
+        freshUrl = normalizeStreamUrl(resolved?.rawStreamUrl);
+      }
+
+      if (!freshUrl) throw new Error("API returned empty stream URL on refresh");
+
+      wState.cachedStreamUrl = freshUrl;
+      wState.activeStreamUrl = freshUrl;
+      try {
+        const parsed = new URL(freshUrl);
+        wState.activeQueryString = parsed.search;
+      } catch {}
+
+      scheduleProactiveTokenRefresh(freshUrl);
+
+      // 4. Seamlessly resume playback right from saved timestamp
+      startLecturePlayback(false, curSec);
+    } catch (err) {
+      console.warn("Silent stream refresh failed:", err);
+      if (wState.steps.length > 0) {
+        advanceWatchStep(wState.playToken);
+      } else {
+        showStageError(err?.message || "Failed to refresh stream token. Tap Retry.");
+      }
+    } finally {
+      wState.isSilentlyRefreshing = false;
+    }
+  }
+
+  function buildWatchGenericSteps(rawUrl, resumeTime = -1) {
     const clean = normalizeStreamUrl(rawUrl);
     if (!clean) return [];
-    if (isBunnyOrTestwaveUrl(clean)) return buildBunnyPlaybackSteps(clean);
+    if (isBunnyOrTestwaveUrl(clean)) return buildBunnyPlaybackSteps(clean, resumeTime);
 
     const steps = [];
     const isMpd = isMpdStreamUrl(clean);
@@ -5730,10 +5993,16 @@ function initWatchPage() {
       const startProxy = pickInitialProxyIndex();
       for (let offset = 0; offset < STREAM_PROXY_HOSTS.length; offset++) {
         const idx = (startProxy + offset) % STREAM_PROXY_HOSTS.length;
-        steps.push({ engine: "hls-proxy", url: m3u8Url, copyUrl: clean, proxyIndex: idx });
+        steps.push({
+          engine: "hls-proxy",
+          url: m3u8Url,
+          copyUrl: clean,
+          proxyIndex: idx,
+          resumeTime: resumeTime > 0 ? resumeTime : -1,
+        });
       }
       // 2. Secondary: cdn.lrnt(1-5).workers.dev
-      steps.push(...buildBunnyPlaybackSteps(m3u8Url));
+      steps.push(...buildBunnyPlaybackSteps(m3u8Url, resumeTime));
       // 3. Last fallback: 1.lrnt(1-5).workers.dev (hls-worker)
       const startWorker = pickHealthyStreamWorkerIndex();
       for (let offset = 0; offset < STREAM_WORKERS.length; offset++) {
@@ -5744,26 +6013,37 @@ function initWatchPage() {
           url: workerUrl,
           copyUrl: workerUrl,
           workerIndex: idx,
+          resumeTime: resumeTime > 0 ? resumeTime : -1,
         });
       }
-      steps.push({ engine: "hls-direct", url: m3u8Url, copyUrl: clean });
+      steps.push({
+        engine: "hls-direct",
+        url: m3u8Url,
+        copyUrl: clean,
+        resumeTime: resumeTime > 0 ? resumeTime : -1,
+      });
     }
     if (isMpd) {
-      steps.push({ engine: "shaka-proxy", url: clean, copyUrl: clean });
-      steps.push({ engine: "shaka-direct", url: clean, copyUrl: clean });
+      steps.push({ engine: "shaka-proxy", url: clean, copyUrl: clean, resumeTime: resumeTime > 0 ? resumeTime : -1 });
+      steps.push({ engine: "shaka-direct", url: clean, copyUrl: clean, resumeTime: resumeTime > 0 ? resumeTime : -1 });
     }
-    steps.push({ engine: "native-direct", url: m3u8Url || clean, copyUrl: clean });
+    steps.push({ engine: "native-direct", url: m3u8Url || clean, copyUrl: clean, resumeTime: resumeTime > 0 ? resumeTime : -1 });
     return steps;
   }
 
-  function advanceWatchStep(token) {
+  function advanceWatchStep(token, resumeTime = -1) {
     if (token !== wState.playToken) return;
-    runWatchStep(wState.stepIndex + 1, token);
+    runWatchStep(wState.stepIndex + 1, token, resumeTime);
   }
 
-  async function runWatchStep(stepIndex = 0, expectedToken = null) {
+  async function runWatchStep(stepIndex = 0, expectedToken = null, overrideResumeTime = -1) {
     if (expectedToken !== null && expectedToken !== wState.playToken) return;
     if (stepIndex >= wState.steps.length) {
+      if (!wState.hasAttemptedFinalSilentRefresh && wState.lastPlaybackPosition > 5) {
+        wState.hasAttemptedFinalSilentRefresh = true;
+        triggerSilentStreamRefresh("all_steps_failed_fallback", wState.lastPlaybackPosition);
+        return;
+      }
       const msg =
         wState.lastApiError ||
         "All stream workers and fallback players failed in this browser. Try Retry or copy the stream URL.";
@@ -5775,22 +6055,35 @@ function initWatchPage() {
     wState.stepIndex = stepIndex;
     const step = wState.steps[stepIndex];
 
+    const targetResumeSec =
+      overrideResumeTime > 0
+        ? overrideResumeTime
+        : typeof step.resumeTime === "number" && step.resumeTime > 0
+          ? step.resumeTime
+          : wState.lastPlaybackPosition > 0
+            ? wState.lastPlaybackPosition
+            : -1;
+
     hideTopDownloadBtn();
     const isApi1Step = step.engine === "stream-url1-api" || step.engine === "stream-url-api";
+    const isApi2Step = step.engine === "stream-url2-api";
+    const isApiStep = isApi1Step || isApi2Step;
     showStageLoading(
-      isApi1Step
-        ? "Fetching stream..."
+      isApiStep
+        ? (isApi2Step ? "Fetching CDN stream (URL 2)..." : "Fetching stream...")
         : "Loading lecture stream...",
     );
-    await destroyWatchPlayers();
+    await destroyWatchPlayers(targetResumeSec <= 0);
     if (token !== wState.playToken) return;
 
-    if (isApi1Step) {
+    if (isApiStep) {
+      const currentApi = isApi2Step ? "url2" : "url1";
+      wState.activeApiVersion = currentApi;
       try {
         const hexSub = wState.hexSubjectId || wState.subjectId;
         let resolved;
         try {
-          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000);
+          resolved = await fetchStreamUrlPayload(wState.batchId, hexSub, wState.lectureId, 20000, currentApi);
         } catch (firstErr) {
           if (wState.subjectId && wState.subjectId !== hexSub) {
             resolved = await fetchStreamUrlPayload(
@@ -5798,6 +6091,7 @@ function initWatchPage() {
               wState.subjectId,
               wState.lectureId,
               20000,
+              currentApi,
             );
           } else {
             throw firstErr;
@@ -5816,9 +6110,11 @@ function initWatchPage() {
 
         const rawStreamUrl = normalizeStreamUrl(resolved.rawStreamUrl);
         wState.cachedStreamUrl = rawStreamUrl;
+        scheduleProactiveTokenRefresh(rawStreamUrl);
         const injected = [];
         const isCdn =
-          resolved.isTestwaveOrBunny ||
+          isApi2Step ||
+          Boolean(resolved.isTestwaveOrBunny) ||
           isBunnyOrTestwaveUrl(rawStreamUrl);
 
         const targetWorkerIdx =
@@ -5833,7 +6129,7 @@ function initWatchPage() {
         if (isCdn) {
           // /url2 Testwave / Bunny CDN stream:
           // 1. Primary: cdn.lrnt(1-5).workers.dev
-          injected.push(...buildBunnyPlaybackSteps(rawStreamUrl));
+          injected.push(...buildBunnyPlaybackSteps(rawStreamUrl, targetResumeSec));
           // 2. Secondary: stream.lrnt(1-5).workers.dev
           for (let i = 0; i < STREAM_PROXY_HOSTS.length; i++) {
             injected.push({
@@ -5841,6 +6137,7 @@ function initWatchPage() {
               url: rawStreamUrl,
               copyUrl: rawStreamUrl,
               proxyIndex: i,
+              resumeTime: targetResumeSec,
             });
           }
           // 3. Last fallback: 1.lrnt(1-5).workers.dev
@@ -5851,9 +6148,10 @@ function initWatchPage() {
               url: workerUrl,
               copyUrl: workerUrl,
               workerIndex: i,
+              resumeTime: targetResumeSec,
             });
           }
-          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl });
+          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl, resumeTime: targetResumeSec });
         } else {
           // /url1 CloudFront URL:
           // 1. Primary: stream.lrnt(1-5).workers.dev
@@ -5866,6 +6164,7 @@ function initWatchPage() {
               url: rawStreamUrl,
               copyUrl: rawStreamUrl,
               proxyIndex: i,
+              resumeTime: targetResumeSec,
             });
           }
 
@@ -5877,11 +6176,10 @@ function initWatchPage() {
                 url: rawStreamUrl,
                 copyUrl: rawStreamUrl,
                 proxyIndex: i,
+                resumeTime: targetResumeSec,
               });
             }
           }
-
-
 
           // Also try cdn.lrnt(1-5).workers.dev directly for current URL
           for (let i = 0; i < BUNNY_CDN_WORKERS.length; i++) {
@@ -5893,6 +6191,7 @@ function initWatchPage() {
               workerIndex: i,
               isCdnWorker: true,
               longFragTimeout: true,
+              resumeTime: targetResumeSec,
             });
           }
 
@@ -5904,11 +6203,12 @@ function initWatchPage() {
               url: workerUrl,
               copyUrl: workerUrl,
               workerIndex: i,
+              resumeTime: targetResumeSec,
             });
           }
 
           // 4. Native / Direct fallback
-          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl });
+          injected.push({ engine: "native-direct", url: rawStreamUrl, copyUrl: rawStreamUrl, resumeTime: targetResumeSec });
         }
         if (injected.length > 0) {
           wState.steps.splice(stepIndex + 1, 0, ...injected);
@@ -5917,7 +6217,7 @@ function initWatchPage() {
         if (token !== wState.playToken) return;
         wState.lastApiError = err?.rawApiResponse || err?.message || String(err);
       }
-      advanceWatchStep(token);
+      advanceWatchStep(token, targetResumeSec);
       return;
     }
 
@@ -5928,22 +6228,22 @@ function initWatchPage() {
       const ok = await ensureHlsLoaded();
       if (token !== wState.playToken) return;
       if (!ok || !window.Hls || !window.Hls.isSupported()) {
-        advanceWatchStep(token);
+        advanceWatchStep(token, targetResumeSec);
         return;
       }
       playWatchWorkerHlsStep(
         step.url,
         token,
-        getStreamWorkerIndexFromUrl(step.url),
+        typeof step.workerIndex === "number" ? step.workerIndex : getStreamWorkerIndexFromUrl(step.url),
         1,
-        typeof step.resumeTime === "number" ? step.resumeTime : -1,
+        targetResumeSec,
         Boolean(step.lockWorker),
       );
     } else if (step.engine === "hls-direct" || step.engine === "hls-proxy") {
       const ok = await ensureHlsLoaded();
       if (token !== wState.playToken) return;
       if (!ok || !window.Hls || !window.Hls.isSupported()) {
-        advanceWatchStep(token);
+        advanceWatchStep(token, targetResumeSec);
         return;
       }
       playWatchHlsStep(
@@ -5951,17 +6251,24 @@ function initWatchPage() {
         step.copyUrl || step.url,
         token,
         step.engine === "hls-proxy",
-        0,
+        typeof step.proxyIndex === "number" ? step.proxyIndex : 0,
         1,
-        -1,
+        targetResumeSec,
         Boolean(step.longFragTimeout),
       );
     } else if (step.engine === "shaka-proxy" || step.engine === "shaka-direct") {
-      await playWatchShakaStep(step.url, token, step.engine === "shaka-proxy", 0, 1);
+      await playWatchShakaStep(
+        step.url,
+        token,
+        step.engine === "shaka-proxy",
+        typeof step.proxyIndex === "number" ? step.proxyIndex : 0,
+        1,
+        targetResumeSec,
+      );
     } else if (step.engine === "native-direct") {
-      playWatchNativeStep(step.url, token, step.longFragTimeout ? 20000 : 7000);
+      playWatchNativeStep(step.url, token, step.longFragTimeout ? 20000 : 7000, targetResumeSec);
     } else {
-      advanceWatchStep(token);
+      advanceWatchStep(token, targetResumeSec);
     }
   }
 
@@ -6008,8 +6315,10 @@ function initWatchPage() {
   ) {
     if (token !== wState.playToken) return;
 
-    const savedResumeSec =
-      resumeTime > 0 ? resumeTime : !wState.restoredResumeOnce ? readSavedWatchProgress() : 0;
+    const targetSeekSec =
+      resumeTime > 0
+        ? resumeTime
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : (!wState.restoredResumeOnce ? readSavedWatchProgress() : 0));
     let mediaRetries = 0;
     let networkRetries = 0;
     let exited = false;
@@ -6021,7 +6330,7 @@ function initWatchPage() {
       autoStartLoad: true,
       startFragPrefetch: true,
       progressive: false,
-      startPosition: savedResumeSec > 5 ? savedResumeSec : -1,
+      startPosition: targetSeekSec > 2 ? targetSeekSec : -1,
       backBufferLength: 60,
       maxBufferLength: 60,
       maxMaxBufferLength: 300,
@@ -6062,9 +6371,19 @@ function initWatchPage() {
       if (token !== wState.playToken) return;
       hideStageLoading();
       showTopDownloadBtn(workerUrl);
-      if (savedResumeSec > 5 && !wState.restoredResumeOnce && resumeTime <= 0) {
-        wState.restoredResumeOnce = true;
-        showToast(`Resumed from ${formatSeconds(savedResumeSec)}`);
+      scheduleProactiveTokenRefresh(workerUrl);
+      if (targetSeekSec > 2) {
+        if (Math.abs((dom.video.currentTime || 0) - targetSeekSec) > 3) {
+          try {
+            dom.video.currentTime = targetSeekSec;
+          } catch {
+            // ignore
+          }
+        }
+        if (!wState.restoredResumeOnce && resumeTime <= 0) {
+          wState.restoredResumeOnce = true;
+          showToast(`Resumed from ${formatSeconds(targetSeekSec)}`);
+        }
       }
       dom.video.removeEventListener("loadeddata", markReady);
       dom.video.removeEventListener("canplay", markReady);
@@ -6079,6 +6398,8 @@ function initWatchPage() {
 
     hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
       if (token !== wState.playToken) return;
+      scheduleProactiveTokenRefresh(workerUrl);
+
       const levels = (data.levels || []).map((lvl, idx) => ({
         value: String(idx),
         height: Number(lvl.height || 0),
@@ -6102,6 +6423,14 @@ function initWatchPage() {
         wState.qualityMode = { type: "single", entries: [], selectedValue: "-1" };
       }
       if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
+
+      if (targetSeekSec > 2 && Math.abs((dom.video.currentTime || 0) - targetSeekSec) > 3) {
+        try {
+          dom.video.currentTime = targetSeekSec;
+        } catch {
+          // ignore
+        }
+      }
 
       showTopDownloadBtn(workerUrl);
       dom.video.playbackRate = wState.speed;
@@ -6132,6 +6461,25 @@ function initWatchPage() {
           window.Hls.ErrorDetails.LEVEL_LOAD_ERROR,
         ].includes(data.details);
 
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : targetSeekSec);
+      if (curPos > 0) wState.lastPlaybackPosition = curPos;
+
+      // Seamless expiration recovery: capture currentTime, fetch fresh stream URL silently, and resume
+      if (isAuthOrExpirationError(data, workerUrl)) {
+        exited = true;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (wState.hlsInstance === hls) wState.hlsInstance = null;
+        triggerSilentStreamRefresh("worker_auth_or_key_expired", curPos);
+        return;
+      }
+
       if (!data.fatal && !isManifestFail) return;
 
       if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 3) {
@@ -6147,9 +6495,7 @@ function initWatchPage() {
         markStreamWorkerCooldown(workerIdx, code === 429 ? 90000 : 30000);
         const nextIdx = getNextHealthyStreamWorkerIndex(workerIdx);
         const nextUrl = swapStreamWorkerHost(workerUrl, nextIdx);
-        const savedPos = Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 1
-          ? dom.video.currentTime
-          : resumeTime;
+        const savedPos = curPos > 0 ? curPos : targetSeekSec;
         try {
           hls.destroy();
         } catch {
@@ -6173,7 +6519,7 @@ function initWatchPage() {
         // ignore
       }
       if (wState.hlsInstance === hls) wState.hlsInstance = null;
-      advanceWatchStep(token);
+      advanceWatchStep(token, curPos);
     });
   }
 
@@ -6193,6 +6539,11 @@ function initWatchPage() {
     const isBunnyWorker = bunnyWorkerIdx >= 0;
     const useProgressive =
       !useProxy && (isBunnyWorker || longFragTimeout) && typeof window.fetch === "function";
+
+    const targetSeekSec =
+      resumeTime > 0
+        ? resumeTime
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : (!wState.restoredResumeOnce ? readSavedWatchProgress() : 0));
 
     let baseDirUrl = "";
     let bucketRootUrl = "";
@@ -6215,7 +6566,7 @@ function initWatchPage() {
       lowLatencyMode: false,
       autoStartLoad: true,
       startFragPrefetch: true,
-      startPosition: resumeTime > 0 ? resumeTime : -1,
+      startPosition: targetSeekSec > 2 ? targetSeekSec : -1,
       progressive: useProgressive,
       maxBufferLength: 30,
       maxMaxBufferLength: longFragTimeout ? 600 : 120,
@@ -6243,16 +6594,17 @@ function initWatchPage() {
     } else {
       hlsConfig.xhrSetup = (xhr, rawUrl) => {
         xhr.withCredentials = false;
+        const currentQuery = wState.activeQueryString || queryString;
         const unwrapped = unwrapStreamProxyUrl(rawUrl, baseDirUrl);
-        const isSignedCf = /Signature=|Key-Pair-Id=|Policy=/i.test(queryString);
+        const isSignedCf = /Signature=|Key-Pair-Id=|Policy=/i.test(currentQuery);
         let finalUpstream = unwrapped;
         if (
           unwrapped.includes("get-hls-key") ||
           (unwrapped.includes("enc.key") && bucketRootUrl && !unwrapped.startsWith(bucketRootUrl))
         ) {
-          finalUpstream = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, isSignedCf ? queryString : "");
+          finalUpstream = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, isSignedCf ? currentQuery : "");
         } else if (isSignedCf) {
-          finalUpstream = appendQueryToSegment(unwrapped, queryString);
+          finalUpstream = appendQueryToSegment(unwrapped, currentQuery);
         }
         const transport = (useProxy && !finalUpstream.includes("/api/stream-proxy?")) ? buildStreamProxyUrl(finalUpstream, proxyIndex) : finalUpstream;
         if (transport !== rawUrl) xhr.open("GET", transport, true);
@@ -6268,6 +6620,20 @@ function initWatchPage() {
       if (token !== wState.playToken) return;
       hideStageLoading();
       showTopDownloadBtn(hlsUrl);
+      scheduleProactiveTokenRefresh(hlsUrl);
+      if (targetSeekSec > 2) {
+        if (Math.abs((dom.video.currentTime || 0) - targetSeekSec) > 3) {
+          try {
+            dom.video.currentTime = targetSeekSec;
+          } catch {
+            // ignore
+          }
+        }
+        if (!wState.restoredResumeOnce && resumeTime <= 0) {
+          wState.restoredResumeOnce = true;
+          showToast(`Resumed from ${formatSeconds(targetSeekSec)}`);
+        }
+      }
       dom.video.removeEventListener("loadeddata", markReady);
       dom.video.removeEventListener("canplay", markReady);
       dom.video.removeEventListener("playing", markReady);
@@ -6283,6 +6649,7 @@ function initWatchPage() {
     hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
       if (token !== wState.playToken) return;
       if (isBunnyWorker) state.bunnyWorkerIndex = bunnyWorkerIdx;
+      scheduleProactiveTokenRefresh(hlsUrl);
 
       const levels = (data.levels || []).map((lvl, idx) => ({
         value: String(idx),
@@ -6308,6 +6675,14 @@ function initWatchPage() {
       }
       if (dom.settingsMenuBackdrop.style.display === "flex") renderSettingsMenu();
 
+      if (targetSeekSec > 2 && Math.abs((dom.video.currentTime || 0) - targetSeekSec) > 3) {
+        try {
+          dom.video.currentTime = targetSeekSec;
+        } catch {
+          // ignore
+        }
+      }
+
       dom.video.playbackRate = wState.speed;
       dom.video.play().catch(() => {});
     });
@@ -6329,6 +6704,25 @@ function initWatchPage() {
           window.Hls.ErrorDetails.KEY_LOAD_ERROR,
         ].includes(data.details);
 
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : targetSeekSec);
+      if (curPos > 0) wState.lastPlaybackPosition = curPos;
+
+      // Seamless expiration recovery: capture currentTime, fetch fresh stream URL silently, and resume
+      if (isAuthOrExpirationError(data, hlsUrl)) {
+        exited = true;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        }
+        if (wState.hlsInstance === hls) wState.hlsInstance = null;
+        triggerSilentStreamRefresh("hls_auth_or_key_expired", curPos);
+        return;
+      }
+
       if (!data.fatal && !isCritical) return;
 
       if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
@@ -6345,7 +6739,7 @@ function initWatchPage() {
           markBunnyWorkerCooldown(bunnyWorkerIdx, code === 429 ? 90000 : 30000);
         }
         const nextIdx = getNextHealthyBunnyWorkerIndex(bunnyWorkerIdx);
-        const savedPos = Number.isFinite(dom.video.currentTime) ? dom.video.currentTime : -1;
+        const savedPos = curPos > 0 ? curPos : targetSeekSec;
         let rawTarget = copyUrl;
         try {
           const parsed = new URL(hlsUrl);
@@ -6370,7 +6764,7 @@ function initWatchPage() {
       if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
         exited = true;
         const nextProxy = (proxyIndex + 1) % STREAM_PROXY_HOSTS.length;
-        const savedPos = Number.isFinite(dom.video.currentTime) ? dom.video.currentTime : -1;
+        const savedPos = curPos > 0 ? curPos : targetSeekSec;
         try {
           hls.destroy();
         } catch {
@@ -6388,18 +6782,30 @@ function initWatchPage() {
         // ignore
       }
       if (wState.hlsInstance === hls) wState.hlsInstance = null;
-      advanceWatchStep(token);
+      advanceWatchStep(token, curPos);
     });
   }
 
-  async function playWatchShakaStep(rawMpdUrl, token, useProxy = true, proxyIndex = 0, triedCount = 1) {
+  async function playWatchShakaStep(
+    rawMpdUrl,
+    token,
+    useProxy = true,
+    proxyIndex = 0,
+    triedCount = 1,
+    resumeTime = -1,
+  ) {
     if (token !== wState.playToken) return;
     const loaded = await ensureShakaLoaded();
     if (token !== wState.playToken) return;
     if (!loaded || !window.shaka?.Player) {
-      advanceWatchStep(token);
+      advanceWatchStep(token, resumeTime);
       return;
     }
+
+    const targetSeekSec =
+      resumeTime > 0
+        ? resumeTime
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : (!wState.restoredResumeOnce ? readSavedWatchProgress() : 0));
 
     let queryString = "";
     let baseDirUrl = "";
@@ -6410,7 +6816,7 @@ function initWatchPage() {
       baseDirUrl = `${parsed.origin}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1)}`;
       bucketRootUrl = getBucketRootUrl(rawMpdUrl) || baseDirUrl;
     } catch {
-      advanceWatchStep(token);
+      advanceWatchStep(token, targetSeekSec);
       return;
     }
 
@@ -6424,10 +6830,11 @@ function initWatchPage() {
         request.uris = request.uris.map((u) => {
           const unwrapped = unwrapStreamProxyUrl(u, baseDirUrl);
           let modified = unwrapped;
+          const currentQuery = wState.activeQueryString || queryString;
           if (unwrapped.includes("get-hls-key")) {
-            modified = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, queryString);
-          } else if (queryString) {
-            modified = appendQueryToSegment(unwrapped, queryString);
+            modified = appendQueryToSegment(`${bucketRootUrl}hls/enc.key`, currentQuery);
+          } else if (currentQuery) {
+            modified = appendQueryToSegment(unwrapped, currentQuery);
           }
           return useProxy ? buildStreamProxyUrl(modified, proxyIndex) : modified;
         });
@@ -6435,6 +6842,14 @@ function initWatchPage() {
 
       await player.load(useProxy ? buildStreamProxyUrl(rawMpdUrl, proxyIndex) : rawMpdUrl);
       if (token !== wState.playToken) return;
+
+      if (targetSeekSec > 2) {
+        try {
+          dom.video.currentTime = targetSeekSec;
+        } catch {
+          // ignore
+        }
+      }
 
       const heights = Array.from(
         new Set(
@@ -6452,10 +6867,22 @@ function initWatchPage() {
 
       hideStageLoading();
       showTopDownloadBtn(rawMpdUrl);
+      scheduleProactiveTokenRefresh(rawMpdUrl);
       dom.video.playbackRate = wState.speed;
       dom.video.play().catch(() => {});
     } catch {
       if (token !== wState.playToken) return;
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : targetSeekSec);
+      if (curPos > 0) wState.lastPlaybackPosition = curPos;
+
+      if (isLikelyExpiredUrl(rawMpdUrl) || curPos > 5) {
+        triggerSilentStreamRefresh("shaka_error_expired", curPos);
+        return;
+      }
+
       if (useProxy && triedCount < STREAM_PROXY_HOSTS.length) {
         await playWatchShakaStep(
           rawMpdUrl,
@@ -6463,17 +6890,49 @@ function initWatchPage() {
           true,
           (proxyIndex + 1) % STREAM_PROXY_HOSTS.length,
           triedCount + 1,
+          curPos,
         );
         return;
       }
-      advanceWatchStep(token);
+      advanceWatchStep(token, curPos);
     }
   }
 
-  function playWatchNativeStep(streamUrl, token, timeoutMs = 7000) {
+  function playWatchNativeStep(streamUrl, token, timeoutMs = 7000, resumeTime = -1) {
     if (token !== wState.playToken) return;
     let settled = false;
-    const finish = (ok) => {
+    const targetSeekSec =
+      resumeTime > 0
+        ? resumeTime
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : (!wState.restoredResumeOnce ? readSavedWatchProgress() : 0));
+
+    const onReady = () => {
+      if (settled || token !== wState.playToken) return;
+      if (targetSeekSec > 2 && Math.abs((dom.video.currentTime || 0) - targetSeekSec) > 3) {
+        try {
+          dom.video.currentTime = targetSeekSec;
+        } catch {
+          // ignore
+        }
+      }
+      finish(true, false);
+    };
+
+    const onError = () => {
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : targetSeekSec);
+      if (curPos > 0) wState.lastPlaybackPosition = curPos;
+
+      if (isLikelyExpiredUrl(streamUrl) || curPos > 5) {
+        finish(false, true);
+        return;
+      }
+      finish(false, false);
+    };
+
+    const finish = (ok, tryRefresh = false) => {
       if (settled || token !== wState.playToken) return;
       settled = true;
       clearTimeout(wState.nativeTimer);
@@ -6484,18 +6943,20 @@ function initWatchPage() {
       if (ok) {
         hideStageLoading();
         showTopDownloadBtn(streamUrl);
+        scheduleProactiveTokenRefresh(streamUrl);
         dom.video.playbackRate = wState.speed;
         dom.video.play().catch(() => {});
+      } else if (tryRefresh) {
+        triggerSilentStreamRefresh("native_expired", wState.lastPlaybackPosition);
       } else {
-        advanceWatchStep(token);
+        advanceWatchStep(token, wState.lastPlaybackPosition);
       }
     };
-    const onReady = () => finish(true);
-    const onError = () => finish(false);
+
     dom.video.addEventListener("loadedmetadata", onReady, { once: true });
     dom.video.addEventListener("canplay", onReady, { once: true });
     dom.video.addEventListener("error", onError, { once: true });
-    wState.nativeTimer = setTimeout(() => finish(false), timeoutMs);
+    wState.nativeTimer = setTimeout(() => finish(false, false), timeoutMs);
     dom.video.src = streamUrl;
   }
 
@@ -6567,6 +7028,7 @@ function initWatchPage() {
   }
 
   async function fetchLectureSlides() {
+    if (!dom.resourceBody && !dom.slideLightbox) return;
     const { batchId, hexSubjectId, subjectId, lectureId } = wState;
     if (!batchId || !lectureId) {
       wState.slidesLoaded = true;
@@ -6774,6 +7236,7 @@ function initWatchPage() {
   function getServerLabel() {
     if (wState.serverMode === "auto") return "Auto";
     if (wState.serverMode === "url1") return "Priority 1 (Sign)";
+    if (wState.serverMode === "url2") return "Priority 2 (CDN / URL 2)";
     if (wState.serverMode === "fallback") return "Fallback";
     const idx = Number(wState.serverMode);
     return Number.isFinite(idx) && idx >= 0 && idx < STREAM_WORKERS.length
@@ -6817,6 +7280,7 @@ function initWatchPage() {
       const serverOptions = [
         { value: "auto", label: "Auto (Master Workers → CDN Stream)" },
         { value: "url1", label: "Priority 1: Sign Player (URL 1)" },
+        { value: "url2", label: "Priority 2: CDN Player (URL 2 / cdn.lrnt)" },
         ...STREAM_WORKERS.map((w, i) => ({ value: String(i), label: `Master Server ${i + 1} (${w.replace("https://", "")})` })),
         { value: "fallback", label: "Fallback Direct Stream" },
       ];
@@ -6913,13 +7377,14 @@ function initWatchPage() {
   function setActiveTab(tab) {
     wState.activeTab = tab;
     const headingMap = { timeline: "Timeline", slides: "Slides", attachments: "Attachments" };
-    dom.panelHeading.textContent = headingMap[tab] || "Attachments";
+    if (dom.panelHeading) dom.panelHeading.textContent = headingMap[tab] || "Attachments";
 
     [
       [dom.tabTimeline, "timeline"],
       [dom.tabSlides, "slides"],
       [dom.tabAttachments, "attachments"],
     ].forEach(([btn, key]) => {
+      if (!btn) return;
       const isActive = key === tab;
       btn.classList.toggle("active", isActive);
       btn.setAttribute("aria-selected", String(isActive));
@@ -7110,6 +7575,7 @@ function initWatchPage() {
   }
 
   function renderResourceBody() {
+    if (!dom.resourceBody) return;
     if (wState.activeTab === "slides") renderSlidesTab();
     else if (wState.activeTab === "timeline") renderTimelineTab();
     else renderAttachmentsTab();
@@ -7133,18 +7599,18 @@ function initWatchPage() {
   }
 
   function openSlideLightbox(idx) {
-    if (!wState.slides.length) return;
+    if (!dom.slideLightbox || !wState.slides.length) return;
     wState.lightboxIdx = Math.max(0, Math.min(idx, wState.slides.length - 1));
     const slide = wState.slides[wState.lightboxIdx];
-    dom.lightboxImg.src = slide.imgUrl || "";
-    dom.lightboxMeta.textContent = `Slide ${slide.serialNumber} / ${wState.slides.length}${slide.seconds !== null ? ` · ${formatSeconds(slide.seconds)}` : ""}`;
-    dom.lightboxDownloadBtn.setAttribute("href", slide.imgUrl || "#");
-    dom.lightboxJumpBtn.style.display = slide.seconds !== null ? "inline-flex" : "none";
+    if (dom.lightboxImg) dom.lightboxImg.src = slide.imgUrl || "";
+    if (dom.lightboxMeta) dom.lightboxMeta.textContent = `Slide ${slide.serialNumber} / ${wState.slides.length}${slide.seconds !== null ? ` · ${formatSeconds(slide.seconds)}` : ""}`;
+    if (dom.lightboxDownloadBtn) dom.lightboxDownloadBtn.setAttribute("href", slide.imgUrl || "#");
+    if (dom.lightboxJumpBtn) dom.lightboxJumpBtn.style.display = slide.seconds !== null ? "inline-flex" : "none";
     dom.slideLightbox.style.display = "flex";
   }
 
   function closeSlideLightbox() {
-    dom.slideLightbox.style.display = "none";
+    if (dom.slideLightbox) dom.slideLightbox.style.display = "none";
   }
 
   function startLecturePlayback(resetCooldowns = false, resumeAtSec = -1) {
@@ -7155,6 +7621,14 @@ function initWatchPage() {
       state.proxyCooldownUntil = new Array(STREAM_PROXY_HOSTS.length).fill(0);
     }
     wState.lastApiError = "";
+    const targetResumeSec =
+      resumeAtSec > 0
+        ? resumeAtSec
+        : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : readSavedWatchProgress());
+    if (targetResumeSec > 0) {
+      wState.lastPlaybackPosition = targetResumeSec;
+    }
+
     const steps = [];
     const preferFallbackOnly = wState.serverMode === "fallback";
     const specificServerIdx =
@@ -7167,47 +7641,88 @@ function initWatchPage() {
     // Explicit server selection by user from Settings menu
     if (specificServerIdx >= 0 && (wState.cachedStreamUrl || wState.fallbackUrl)) {
       const targetStream = wState.cachedStreamUrl || wState.fallbackUrl;
-      steps.push({
-        engine: "hls-proxy",
-        url: targetStream,
-        copyUrl: targetStream,
-        proxyIndex: specificServerIdx,
-        resumeTime: resumeAtSec,
-      });
-      const workerUrl = buildStreamWorkerProxyHlsUrl(targetStream, specificServerIdx);
-      steps.push({
-        engine: "hls-worker",
-        url: workerUrl,
-        copyUrl: workerUrl,
-        resumeTime: resumeAtSec,
-        lockWorker: true,
-        workerIndex: specificServerIdx,
-      });
+      if (isBunnyOrTestwaveUrl(targetStream)) {
+        const workerUrl = buildBunnyWorkerUrl(targetStream, specificServerIdx);
+        steps.push({
+          engine: "hls-direct",
+          url: workerUrl,
+          copyUrl: workerUrl,
+          workerIndex: specificServerIdx,
+          isCdnWorker: true,
+          longFragTimeout: true,
+          resumeTime: targetResumeSec,
+        });
+      } else {
+        steps.push({
+          engine: "hls-proxy",
+          url: targetStream,
+          copyUrl: targetStream,
+          proxyIndex: specificServerIdx,
+          resumeTime: targetResumeSec,
+        });
+        const workerUrl = buildStreamWorkerProxyHlsUrl(targetStream, specificServerIdx);
+        steps.push({
+          engine: "hls-worker",
+          url: workerUrl,
+          copyUrl: workerUrl,
+          resumeTime: targetResumeSec,
+          lockWorker: true,
+          workerIndex: specificServerIdx,
+        });
+      }
     }
 
-    // PRIORITY 1: Sign player (API 1: /url1/stream)
+    // PRIORITY 1 & 2: Sign player (/url1/stream) and CDN player (/url2/stream)
     if (!preferFallbackOnly && wState.batchId && wState.lectureId) {
-      steps.push({
-        engine: "stream-url1-api",
-        batchId: wState.batchId,
-        subjectId: wState.hexSubjectId || wState.subjectId,
-        lectureId: wState.lectureId,
-        targetWorkerIndex: specificServerIdx,
-      });
+      if (wState.apiUrl === "url2" || wState.serverMode === "url2") {
+        steps.push({
+          engine: "stream-url2-api",
+          batchId: wState.batchId,
+          subjectId: wState.hexSubjectId || wState.subjectId,
+          lectureId: wState.lectureId,
+          targetWorkerIndex: specificServerIdx,
+          resumeTime: targetResumeSec,
+        });
+        steps.push({
+          engine: "stream-url1-api",
+          batchId: wState.batchId,
+          subjectId: wState.hexSubjectId || wState.subjectId,
+          lectureId: wState.lectureId,
+          targetWorkerIndex: specificServerIdx,
+          resumeTime: targetResumeSec,
+        });
+      } else {
+        steps.push({
+          engine: "stream-url1-api",
+          batchId: wState.batchId,
+          subjectId: wState.hexSubjectId || wState.subjectId,
+          lectureId: wState.lectureId,
+          targetWorkerIndex: specificServerIdx,
+          resumeTime: targetResumeSec,
+        });
+        steps.push({
+          engine: "stream-url2-api",
+          batchId: wState.batchId,
+          subjectId: wState.hexSubjectId || wState.subjectId,
+          lectureId: wState.lectureId,
+          targetWorkerIndex: specificServerIdx,
+          resumeTime: targetResumeSec,
+        });
+      }
     }
 
     if (wState.fallbackUrl && isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
-      steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl));
+      steps.push(...buildBunnyPlaybackSteps(wState.fallbackUrl, targetResumeSec));
     }
     if (wState.fallbackUrl && !isBunnyOrTestwaveUrl(wState.fallbackUrl)) {
-      steps.push(...buildWatchGenericSteps(wState.fallbackUrl));
+      steps.push(...buildWatchGenericSteps(wState.fallbackUrl, targetResumeSec));
     }
     wState.steps = steps;
     if (steps.length === 0) {
       showStageError("Missing lecture parameters (?batchId=...&subjectId=...&lectureId=...).");
       return;
     }
-    runWatchStep(0);
+    runWatchStep(0, null, targetResumeSec);
   }
 
   function bindWatchEvents() {
@@ -7253,7 +7768,11 @@ function initWatchPage() {
 
     dom.reloadStreamBtn.addEventListener("click", () => {
       dom.moreMenuPopover.style.display = "none";
-      startLecturePlayback(true);
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : -1);
+      startLecturePlayback(true, curPos);
     });
 
     dom.screenLockBtn.addEventListener("click", (e) => {
@@ -7442,6 +7961,9 @@ function initWatchPage() {
     });
     dom.video.addEventListener("timeupdate", () => {
       const cur = dom.video.currentTime || 0;
+      if (cur > 0) {
+        wState.lastPlaybackPosition = cur;
+      }
       const dur = Number.isFinite(dom.video.duration) && dom.video.duration > 0 ? dom.video.duration : 0;
       dom.currentTimeLabel.textContent = formatSeconds(cur);
       if (dur > 0) {
@@ -7467,7 +7989,13 @@ function initWatchPage() {
       dom.seekBuffered.style.width = `${Math.min(100, (end / dur) * 100)}%`;
     });
 
-    dom.retryStreamBtn.addEventListener("click", () => startLecturePlayback(true));
+    dom.retryStreamBtn.addEventListener("click", () => {
+      const curPos =
+        Number.isFinite(dom.video.currentTime) && dom.video.currentTime > 0
+          ? dom.video.currentTime
+          : (wState.lastPlaybackPosition > 0 ? wState.lastPlaybackPosition : -1);
+      startLecturePlayback(true, curPos);
+    });
     dom.copyErrorUrlBtn.addEventListener("click", async () => {
       const url = dom.copyErrorUrlBtn.dataset.url || "";
       if (!url) return;
@@ -7476,52 +8004,62 @@ function initWatchPage() {
     });
 
     [dom.tabTimeline, dom.tabSlides, dom.tabAttachments].forEach((tabBtn) => {
-      tabBtn.addEventListener("click", () => setActiveTab(tabBtn.dataset.tab));
+      if (tabBtn) tabBtn.addEventListener("click", () => setActiveTab(tabBtn.dataset.tab));
     });
 
-    dom.closePanelBtn.addEventListener("click", () => {
-      dom.resourcePanel.classList.add("is-collapsed");
-      dom.panelRestoreBar.classList.add("is-visible");
-    });
-    dom.restorePanelBtn.addEventListener("click", () => {
-      dom.resourcePanel.classList.remove("is-collapsed");
-      dom.panelRestoreBar.classList.remove("is-visible");
-    });
+    if (dom.closePanelBtn && dom.resourcePanel && dom.panelRestoreBar) {
+      dom.closePanelBtn.addEventListener("click", () => {
+        dom.resourcePanel.classList.add("is-collapsed");
+        dom.panelRestoreBar.classList.add("is-visible");
+      });
+    }
+    if (dom.restorePanelBtn && dom.resourcePanel && dom.panelRestoreBar) {
+      dom.restorePanelBtn.addEventListener("click", () => {
+        dom.resourcePanel.classList.remove("is-collapsed");
+        dom.panelRestoreBar.classList.remove("is-visible");
+      });
+    }
 
-    dom.resourceBody.addEventListener("click", (e) => {
-      const seekBtn = e.target.closest("[data-seek-sec]");
-      if (seekBtn) {
-        seekVideoTo(Number(seekBtn.dataset.seekSec));
-        return;
-      }
-      const slideBtn = e.target.closest("[data-open-slide]");
-      if (slideBtn) {
-        openSlideLightbox(Number(slideBtn.dataset.openSlide));
-        return;
-      }
-      const dlBtn = e.target.closest("[data-download-att]");
-      if (dlBtn) {
-        const att = wState.attachments[Number(dlBtn.dataset.downloadAtt)];
-        if (att) downloadAttachmentPdf(att.url, att.title);
-      }
-    });
+    if (dom.resourceBody) {
+      dom.resourceBody.addEventListener("click", (e) => {
+        const seekBtn = e.target.closest("[data-seek-sec]");
+        if (seekBtn) {
+          seekVideoTo(Number(seekBtn.dataset.seekSec));
+          return;
+        }
+        const slideBtn = e.target.closest("[data-open-slide]");
+        if (slideBtn) {
+          openSlideLightbox(Number(slideBtn.dataset.openSlide));
+          return;
+        }
+        const dlBtn = e.target.closest("[data-download-att]");
+        if (dlBtn) {
+          const att = wState.attachments[Number(dlBtn.dataset.downloadAtt)];
+          if (att) downloadAttachmentPdf(att.url, att.title);
+        }
+      });
+    }
 
-    dom.lightboxCloseBtn.addEventListener("click", closeSlideLightbox);
-    dom.slideLightbox.addEventListener("click", (e) => {
-      if (e.target === dom.slideLightbox) closeSlideLightbox();
-    });
-    dom.lightboxPrevBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx - 1));
-    dom.lightboxNextBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx + 1));
-    dom.lightboxJumpBtn.addEventListener("click", () => {
-      const slide = wState.slides[wState.lightboxIdx];
-      if (slide && slide.seconds !== null) {
-        closeSlideLightbox();
-        seekVideoTo(slide.seconds);
-      }
-    });
+    if (dom.lightboxCloseBtn) dom.lightboxCloseBtn.addEventListener("click", closeSlideLightbox);
+    if (dom.slideLightbox) {
+      dom.slideLightbox.addEventListener("click", (e) => {
+        if (e.target === dom.slideLightbox) closeSlideLightbox();
+      });
+    }
+    if (dom.lightboxPrevBtn) dom.lightboxPrevBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx - 1));
+    if (dom.lightboxNextBtn) dom.lightboxNextBtn.addEventListener("click", () => openSlideLightbox(wState.lightboxIdx + 1));
+    if (dom.lightboxJumpBtn) {
+      dom.lightboxJumpBtn.addEventListener("click", () => {
+        const slide = wState.slides[wState.lightboxIdx];
+        if (slide && slide.seconds !== null) {
+          closeSlideLightbox();
+          seekVideoTo(slide.seconds);
+        }
+      });
+    }
 
     document.addEventListener("keydown", (e) => {
-      if (dom.slideLightbox.style.display === "flex") {
+      if (dom.slideLightbox && dom.slideLightbox.style.display === "flex") {
         if (e.key === "Escape") closeSlideLightbox();
         if (e.key === "ArrowLeft") openSlideLightbox(wState.lightboxIdx - 1);
         if (e.key === "ArrowRight") openSlideLightbox(wState.lightboxIdx + 1);
@@ -7562,6 +8100,10 @@ function initWatchPage() {
     wState.durationText = (params.get("duration") || "").trim();
     wState.fallbackUrl = normalizeStreamUrl(params.get("fallbackUrl") || params.get("url") || "");
     wState.returnHash = (params.get("returnHash") || "").trim();
+    wState.apiUrl = (params.get("api") || params.get("apiVersion") || "").toLowerCase().trim();
+    if (wState.apiUrl === "url2") {
+      wState.activeApiVersion = "url2";
+    }
 
     setLectureTitle(wState.title);
     if (wState.durationText) {

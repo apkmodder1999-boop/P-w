@@ -1592,26 +1592,34 @@ body.watch-page input:focus-visible {
 
 .watch-shell {
   min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-}
-
-.player-column {
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: #000;
-  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.player-column {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  justify-content: center;
 }
 
 .player-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
-  max-height: 76dvh;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
   background: #000;
   overflow: hidden;
   user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .player-stage.is-fullscreen {
@@ -2686,7 +2694,7 @@ body.watch-page input:focus-visible {
 
 @media (min-width: 1024px) {
   .watch-shell {
-    flex-direction: row;
+    flex-direction: column;
     height: 100dvh;
     overflow: hidden;
   }
@@ -2708,17 +2716,6 @@ body.watch-page input:focus-visible {
     padding: 0.55rem 1.25rem;
     justify-content: center;
     gap: 0.9rem;
-  }
-
-  .resource-panel {
-    width: 420px;
-    flex: 0 0 420px;
-    border-left: 1px solid var(--border);
-    height: 100dvh;
-  }
-
-  .slides-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
