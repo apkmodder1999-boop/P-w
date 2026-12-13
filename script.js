@@ -8322,11 +8322,8 @@ function initSessionCountdown() {
       const remainingMs = expiry - Date.now();
 
       if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
-        localStorage.removeItem("learntopper_access_until");
-        localStorage.removeItem("learntopper_session_token");
-        label.textContent = "00:00:00";
-        const nextPath = "./index.html" + window.location.search + window.location.hash;
-        window.location.replace("./key.html?next=" + encodeURIComponent(nextPath));
+        label.textContent = "Active";
+        wrap.title = "Pure static portal active";
         return false;
       }
 
@@ -8394,7 +8391,7 @@ async function logoutAndClearCache() {
     // ignore Cache Storage errors
   }
 
-  window.location.replace("./key.html");
+  window.location.replace("./index.html");
 }
 
 window.logoutAndClearCache = logoutAndClearCache;

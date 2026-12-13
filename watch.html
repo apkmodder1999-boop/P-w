@@ -24,19 +24,11 @@
     <script>
       (function () {
         try {
-          var isAdmin = localStorage.getItem("learntopper_admin_access") === "1";
-          var expiry = Number(localStorage.getItem("learntopper_access_until") || 0);
-          var sessionToken = localStorage.getItem("learntopper_session_token") || "";
-          var isVerified = isAdmin || (expiry > Date.now() && sessionToken.length >= 16);
-          if (!isVerified) {
-            var initialToken = "LRNT_" + (Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2)).slice(0, 28);
-            var sessionTTL = 24 * 60 * 60 * 1000;
-            localStorage.setItem("learntopper_access_until", String(Date.now() + sessionTTL));
-            localStorage.setItem("learntopper_session_token", initialToken);
-            localStorage.removeItem("learntopper_admin_access");
+          if (localStorage.getItem("pw_static_theme") === "light") {
+            document.documentElement.setAttribute("data-theme", "light");
           }
         } catch (e) {
-          // ignore storage errors
+          // ignore
         }
       })();
     </script>
