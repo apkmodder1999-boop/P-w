@@ -1,6 +1,119 @@
 import { defineConfig } from 'vite';
 
+const API_WORKERS = [
+  'https://api.lrnt-api2.workers.dev',
+  'https://api.lrnt-api3.workers.dev',
+  'https://api.lrnt-api1.workers.dev',
+];
+
+function streamResolverProxyPlugin() {
+  const handler = async (req, res, next) => {
+    if (!req.url || !req.url.startsWith('/api/resolve-stream')) {
+      return next();
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+      });
+      res.end();
+      return;
+    }
+
+    try {
+      const parsedUrl = new URL(req.url, 'http://localhost:3000');
+      const apiVer = parsedUrl.searchParams.get('api') === 'url1' ? 'url1' : 'url2';
+      parsedUrl.searchParams.delete('api');
+
+      // Ensure both scheduleId and childId are present
+      const targetId = parsedUrl.searchParams.get('scheduleId') || parsedUrl.searchParams.get('childId') || '';
+      if (targetId) {
+        parsedUrl.searchParams.set('scheduleId', targetId);
+        parsedUrl.searchParams.set('childId', targetId);
+      }
+
+      const queryStr = parsedUrl.searchParams.toString();
+
+      let lastErr = null;
+      for (const workerBase of API_WORKERS) {
+        try {
+          const targetUrl = `${workerBase}/${apiVer}/stream?${queryStr}`;
+          const upstreamRes = await fetch(targetUrl, {
+            method: 'GET',
+            headers: {
+              'Referer': 'https://pw.lrnt.ccwu.cc/',
+              'Origin': 'https://pw.lrnt.ccwu.cc',
+              'Accept': 'application/json, text/plain, */*',
+            },
+            signal: AbortSignal.timeout(18000),
+          });
+
+          const rawText = (await upstreamRes.text()).trim();
+          let parsed = null;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parsed = null;
+          }
+
+          const videoUrl =
+            parsed?.video_url ||
+            parsed?.url ||
+            parsed?.signedUrl ||
+            parsed?.data?.video_url ||
+            parsed?.data?.url ||
+            '';
+          const isPromo = typeof videoUrl === 'string' && videoUrl.includes('promovideo/master.m3u8');
+
+          if (upstreamRes.ok && videoUrl && !isPromo) {
+            res.writeHead(200, {
+              'Content-Type': 'application/json;charset=utf-8',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'no-cache, no-store, must-revalidate',
+            });
+            res.end(rawText);
+            return;
+          }
+          lastErr = new Error(`HTTP ${upstreamRes.status} (invalid/promo video): ${rawText.slice(0, 120)}`);
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+
+      res.writeHead(502, {
+        'Content-Type': 'application/json;charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: String(lastErr?.message || 'Upstream workers unavailable'),
+        }),
+      );
+    } catch (err) {
+      res.writeHead(500, {
+        'Content-Type': 'application/json;charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+  };
+
+  return {
+    name: 'stream-resolver-proxy',
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}
+
 export default defineConfig({
+  plugins: [streamResolverProxyPlugin()],
   server: {
     host: '0.0.0.0',
     port: 3000,

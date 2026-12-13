@@ -2873,14 +2873,92 @@ async function fetchStreamUrlPayload(
     throw lastWorkerErr || new Error(`All stream workers failed for /${versionToTry}/stream`);
   };
 
+  const queryViaProxy = async (versionToTry) => {
+    const proxyUrl = `/api/resolve-stream?api=${versionToTry}&${queryStr}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try {
+        controller.abort("timeout");
+      } catch {
+        controller.abort();
+      }
+    }, timeoutMs);
+
+    try {
+      const res = await fetch(proxyUrl, {
+        method: "GET",
+        headers: { Accept: "application/json, text/plain, */*" },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
+      const rawText = (await res.text()).trim();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+      if (data && typeof data === "object") {
+        if (data.success === false) {
+          throw new Error(data.error || data.message || "Proxy returned unsuccessful response");
+        }
+        let rawStreamUrl = normalizeStreamUrl(
+          data.video_url ||
+            data.signedUrl ||
+            data.rawTestwaveUrl ||
+            data.bunnyStreamUrl ||
+            data.actualStreamUrl ||
+            data.streamUrl ||
+            data.stream_url ||
+            data.url ||
+            data.data?.url ||
+            data.data?.video_url ||
+            data.data?.signedUrl ||
+            data.data?.streamUrl ||
+            "",
+        );
+        if (rawStreamUrl && !rawStreamUrl.includes("promovideo/master.m3u8")) {
+          if (versionToTry !== "url2" && !isBunnyOrTestwaveUrl(rawStreamUrl)) {
+            rawStreamUrl = convertMpdToM3u8Url(rawStreamUrl);
+          }
+          const isCdn =
+            versionToTry === "url2" ||
+            Boolean(data?.isTestwaveOrBunny) ||
+            data.streamType === "testwave" ||
+            isBunnyOrTestwaveUrl(rawStreamUrl);
+          return {
+            rawStreamUrl,
+            streamType: data.streamType || (isCdn ? "cdn" : ""),
+            details: data.details || null,
+            isTestwaveOrBunny: isCdn,
+            apiVersion: versionToTry,
+          };
+        }
+      }
+      throw new Error("Proxy returned promo or invalid payload");
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
+    }
+  };
+
+  const resolveTargetVersion = async (versionToTry) => {
+    try {
+      return await queryViaProxy(versionToTry);
+    } catch (proxyErr) {
+      return await queryWorkerVersion(versionToTry);
+    }
+  };
+
   // Primary /url2 attempt with automatic /url1 fallback
   if (preferredVersion === "url2") {
     try {
-      return await queryWorkerVersion("url2");
+      return await resolveTargetVersion("url2");
     } catch (url2Err) {
       console.warn("Primary /url2/stream failed, attempting /url1/stream fallback:", url2Err);
       try {
-        return await queryWorkerVersion("url1");
+        return await resolveTargetVersion("url1");
       } catch {
         throw url2Err;
       }
@@ -2889,11 +2967,11 @@ async function fetchStreamUrlPayload(
 
   // Explicit /url1 request with automatic /url2 fallback
   try {
-    return await queryWorkerVersion("url1");
+    return await resolveTargetVersion("url1");
   } catch (url1Err) {
     console.warn("Requested /url1/stream failed, attempting /url2/stream fallback:", url1Err);
     try {
-      return await queryWorkerVersion("url2");
+      return await resolveTargetVersion("url2");
     } catch {
       throw url1Err;
     }
