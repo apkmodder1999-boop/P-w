@@ -8391,7 +8391,7 @@ async function logoutAndClearCache() {
     // ignore Cache Storage errors
   }
 
-  window.location.replace("./index.html");
+  window.location.replace("./key.html");
 }
 
 window.logoutAndClearCache = logoutAndClearCache;
