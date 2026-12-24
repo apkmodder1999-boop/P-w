@@ -4345,33 +4345,50 @@ if (el.videoModal) {
   });
 }
 
-// PDF Dialog Logic (fresh GetPdf fetching via /api/get-pdf proxy for Notes & DPP PDF tabs)
-const DELTA_GET_PDF_BASE = "/api/get-pdf";
+// PDF Dialog Logic (fresh schedule-details fetching via /api-penpencil/ for Notes & DPP PDF tabs)
 let pdfModalRequestToken = 0;
 
-function buildDeltaGetPdfUrl({ batchId, subjectId, pdfId, attachmentId }) {
-  const params = new URLSearchParams({
-    BatchId: String(batchId || "").trim(),
-    SubjectId: String(subjectId || "").trim(),
-    PdfId: String(pdfId || "").trim(),
-    AttachmentId: String(attachmentId || "").trim(),
-  });
-  return `${DELTA_GET_PDF_BASE}?${params.toString()}`;
+function buildDeltaGetPdfUrl({ batchId, subjectId, pdfId }) {
+  return `${PENPENCIL_PROXY_BASE}/v1/batches/${encodeURIComponent(String(batchId || "").trim())}/subject/${encodeURIComponent(String(subjectId || "").trim())}/schedule/${encodeURIComponent(String(pdfId || "").trim())}/schedule-details`;
 }
 
-function extractDeltaPdfUrl(json) {
-  const data = json?.data || json || {};
-  const key = String(data.key || "").trim();
-  const baseUrl = String(data.baseUrl || "https://static.pw.live/").trim();
-  if (key) {
-    const joined = `${baseUrl.replace(/\/+$/, "")}/${key.replace(/^\/+/, "")}`;
-    return toDirectStaticPwUrl(joined);
+function extractDeltaPdfUrl(json, attachmentId = "") {
+  const data = json?.data || {};
+  const wantedId = String(attachmentId || "").trim();
+  const candidates = [];
+
+  for (const hw of data.homeworkIds || []) {
+    for (const a of hw.attachmentIds || []) candidates.push(a);
   }
-  const directCandidate = data.url || data.download_url || data.fileUrl || json?.url || "";
-  if (directCandidate && /^https?:\/\//i.test(String(directCandidate).trim())) {
-    return toDirectStaticPwUrl(directCandidate);
+  for (const hw of data.dppHomeworks || []) {
+    for (const a of hw.attachmentIds || []) candidates.push(a);
   }
-  return "";
+  for (const a of data.attachmentIds || []) candidates.push(a);
+
+  const ordered = wantedId
+    ? [...candidates.filter((a) => String(a?._id || a?.id || "") === wantedId), ...candidates]
+    : candidates;
+
+  for (const a of ordered) {
+    if (!a) continue;
+    const key = String(a.key || "").trim();
+    const baseUrl = String(a.baseUrl || "https://static.pw.live/").trim();
+    if (key) {
+      return {
+        url: toDirectStaticPwUrl(`${baseUrl.replace(/\/+$/, "")}/${key.replace(/^\/+/, "")}`),
+        name: String(a.name || "").trim(),
+      };
+    }
+    const directCandidate = a.url || a.download_url || a.fileUrl || "";
+    if (directCandidate && /^https?:\/\//i.test(String(directCandidate).trim())) {
+      return {
+        url: toDirectStaticPwUrl(directCandidate),
+        name: String(a.name || "").trim(),
+      };
+    }
+  }
+
+  return { url: "", name: "" };
 }
 
 async function fetchFreshDeltaPdfUrl(params) {
@@ -4385,7 +4402,7 @@ async function fetchFreshDeltaPdfUrl(params) {
     });
   } catch (networkErr) {
     const msg = networkErr?.message || "Network error";
-    const err = new Error(`${msg}\nFailed to reach /api/get-pdf proxy.`);
+    const err = new Error(`${msg}\nFailed to reach /api-penpencil schedule-details endpoint.`);
     err.apiUrl = apiUrl;
     throw err;
   }
@@ -4407,17 +4424,17 @@ async function fetchFreshDeltaPdfUrl(params) {
     throw err;
   }
 
-  const resolvedUrl = extractDeltaPdfUrl(json);
+  const { url: resolvedUrl, name } = extractDeltaPdfUrl(json, params.attachmentId);
   if (!resolvedUrl) {
     const snippet = rawText ? rawText.slice(0, 800) : "Empty response";
-    const err = new Error(`No PDF URL returned by GetPdf API.\n${snippet}`);
+    const err = new Error(`No PDF key/URL returned by PenPencil schedule-details.\n${snippet}`);
     err.apiUrl = apiUrl;
     throw err;
   }
 
   return {
     url: resolvedUrl,
-    name: String(json?.data?.name || "").trim(),
+    name,
     apiUrl,
   };
 }
