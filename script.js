@@ -1350,7 +1350,7 @@ async function renderSubjectsView(batchId) {
     let subjects = [];
     let batchName = "Batch Subjects";
 
-    // Primary: /batch/{batchId}/details
+    let lastApiError = null;
     try {
       const detRes = await apiGetCached(
         `/batch/${encodeURIComponent(batchId)}/details`,
@@ -1358,15 +1358,31 @@ async function renderSubjectsView(batchId) {
       if (detRes?.data?.name) batchName = detRes.data.name;
       if (Array.isArray(detRes?.data?.subjects) && detRes.data.subjects.length > 0) {
         subjects = detRes.data.subjects;
+      } else {
+        lastApiError = new Error(JSON.stringify(detRes, null, 2) || "API returned empty subjects array");
       }
-    } catch {
-      // ignore
+    } catch (e) {
+      lastApiError = e;
     }
 
     if (token !== state.routeToken) return;
 
     if (subjects.length === 0) {
-      el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:3rem;color:var(--text-muted);">No subjects available in this batch.</div>`;
+      const directApiUrl = `${getActiveApiBase()}/batch/${encodeURIComponent(batchId)}/details`;
+      const errDetail = lastApiError ? (lastApiError.message || String(lastApiError)) : "Empty subjects data returned from API";
+      el.contentView.innerHTML = `
+        <div class="item-row" style="flex-direction:column;justify-content:center;padding:3rem 1.5rem;text-align:center;gap:1rem;">
+          <div style="font-weight:700;font-size:1.1rem;color:#ef4444;">No subjects available / API Error</div>
+          <div style="font-family:monospace;font-size:0.8rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:650px;word-break:break-all;white-space:pre-wrap;text-align:left;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(errDetail)}</div>
+          <div style="display:flex;gap:1rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
+            <button type="button" class="btn btn-secondary" onclick="location.reload()">Retry</button>
+            <a href="${escapeHtml(directApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+              <span>Open API in New Tab</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+            </a>
+          </div>
+        </div>
+      `;
       return;
     }
 
@@ -1410,7 +1426,20 @@ async function renderSubjectsView(batchId) {
     `;
   } catch (err) {
     if (token !== state.routeToken) return;
-    el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Error loading subjects: ${escapeHtml(err.message)}</div>`;
+    const directApiUrl = `${getActiveApiBase()}/batch/${encodeURIComponent(batchId)}/details`;
+    el.contentView.innerHTML = `
+      <div class="item-row" style="flex-direction:column;justify-content:center;padding:3rem 1.5rem;text-align:center;gap:1rem;">
+        <div style="font-weight:700;font-size:1.1rem;color:#ef4444;">Unable to load batch details</div>
+        <div style="font-family:monospace;font-size:0.85rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:600px;word-break:break-all;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(err.message || "Unknown error")}</div>
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
+          <button type="button" class="btn btn-secondary" onclick="location.reload()">Retry</button>
+          <a href="${escapeHtml(directApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+            <span>Open API in New Browser</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+          </a>
+        </div>
+      </div>
+    `;
   }
 }
 
