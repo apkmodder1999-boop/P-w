@@ -4345,11 +4345,41 @@ if (el.videoModal) {
   });
 }
 
-// PDF Dialog Logic (fresh schedule-details fetching via /api-penpencil/ for Notes & DPP PDF tabs)
+// PDF Dialog Logic (PenPencil schedule-details primary, /api/get-pdf DeltaStudy fallback)
 let pdfModalRequestToken = 0;
 
 function buildDeltaGetPdfUrl({ batchId, subjectId, pdfId }) {
   return `${PENPENCIL_PROXY_BASE}/v1/batches/${encodeURIComponent(String(batchId || "").trim())}/subject/${encodeURIComponent(String(subjectId || "").trim())}/schedule/${encodeURIComponent(String(pdfId || "").trim())}/schedule-details`;
+}
+
+function buildDeltaFallbackPdfUrl({ batchId, subjectId, pdfId, attachmentId }) {
+  const params = new URLSearchParams({
+    BatchId: String(batchId || "").trim(),
+    SubjectId: String(subjectId || "").trim(),
+    PdfId: String(pdfId || "").trim(),
+    AttachmentId: String(attachmentId || "").trim(),
+  });
+  return `/api/get-pdf?${params.toString()}`;
+}
+
+function extractSingleAttachmentUrl(att) {
+  if (!att) return { url: "", name: "" };
+  const key = String(att.key || "").trim();
+  const baseUrl = String(att.baseUrl || "https://static.pw.live/").trim();
+  if (key) {
+    return {
+      url: toDirectStaticPwUrl(`${baseUrl.replace(/\/+$/, "")}/${key.replace(/^\/+/, "")}`),
+      name: String(att.name || "").trim(),
+    };
+  }
+  const directCandidate = att.url || att.download_url || att.fileUrl || "";
+  if (directCandidate && /^https?:\/\//i.test(String(directCandidate).trim())) {
+    return {
+      url: toDirectStaticPwUrl(directCandidate),
+      name: String(att.name || "").trim(),
+    };
+  }
+  return { url: "", name: "" };
 }
 
 function extractDeltaPdfUrl(json, attachmentId = "") {
@@ -4370,48 +4400,70 @@ function extractDeltaPdfUrl(json, attachmentId = "") {
     : candidates;
 
   for (const a of ordered) {
-    if (!a) continue;
-    const key = String(a.key || "").trim();
-    const baseUrl = String(a.baseUrl || "https://static.pw.live/").trim();
-    if (key) {
-      return {
-        url: toDirectStaticPwUrl(`${baseUrl.replace(/\/+$/, "")}/${key.replace(/^\/+/, "")}`),
-        name: String(a.name || "").trim(),
-      };
-    }
-    const directCandidate = a.url || a.download_url || a.fileUrl || "";
-    if (directCandidate && /^https?:\/\//i.test(String(directCandidate).trim())) {
-      return {
-        url: toDirectStaticPwUrl(directCandidate),
-        name: String(a.name || "").trim(),
-      };
-    }
+    const parsed = extractSingleAttachmentUrl(a);
+    if (parsed.url) return parsed;
   }
 
-  return { url: "", name: "" };
+  // Fallback shape for DeltaStudy GetPdf response ({ success: true, data: { baseUrl, key, name } })
+  return extractSingleAttachmentUrl(data);
 }
 
 async function fetchFreshDeltaPdfUrl(params) {
-  const apiUrl = buildDeltaGetPdfUrl(params);
+  const primaryApiUrl = buildDeltaGetPdfUrl(params);
+  let primaryReason = "";
+
+  // 1) Primary: PenPencil schedule-details
+  try {
+    const res = await fetch(primaryApiUrl, {
+      method: "GET",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    const rawText = await res.text().catch(() => "");
+    if (!res.ok) {
+      primaryReason = `PenPencil HTTP ${res.status}: ${rawText.slice(0, 300)}`;
+    } else {
+      let json = null;
+      try {
+        json = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        primaryReason = `PenPencil invalid JSON: ${rawText.slice(0, 200)}`;
+      }
+      if (json) {
+        const { url: resolvedUrl, name } = extractDeltaPdfUrl(json, params.attachmentId);
+        if (resolvedUrl) {
+          return { url: resolvedUrl, name, apiUrl: primaryApiUrl };
+        }
+        primaryReason = "PenPencil schedule-details returned empty PDF key.";
+      }
+    }
+  } catch (networkErr) {
+    primaryReason = `PenPencil error: ${networkErr?.message || "Network error"}`;
+  }
+
+  // 2) Automatic fallback: /api/get-pdf (DeltaStudy proxy)
+  const fallbackApiUrl = buildDeltaFallbackPdfUrl(params);
   let res;
   try {
-    res = await fetch(apiUrl, {
+    res = await fetch(fallbackApiUrl, {
       method: "GET",
       cache: "no-store",
       headers: { Accept: "application/json" },
     });
   } catch (networkErr) {
-    const msg = networkErr?.message || "Network error";
-    const err = new Error(`${msg}\nFailed to reach /api-penpencil schedule-details endpoint.`);
-    err.apiUrl = apiUrl;
+    const err = new Error(
+      `${primaryReason}\nDelta fallback error: ${networkErr?.message || "Network error"}`,
+    );
+    err.apiUrl = fallbackApiUrl;
     throw err;
   }
 
   const rawText = await res.text().catch(() => "");
   if (!res.ok) {
-    const snippet = rawText ? rawText.slice(0, 800) : res.statusText || "Request failed";
-    const err = new Error(`HTTP ${res.status}: ${snippet}`);
-    err.apiUrl = apiUrl;
+    const err = new Error(
+      `${primaryReason}\nDelta fallback HTTP ${res.status}: ${rawText.slice(0, 500)}`,
+    );
+    err.apiUrl = fallbackApiUrl;
     throw err;
   }
 
@@ -4419,23 +4471,27 @@ async function fetchFreshDeltaPdfUrl(params) {
   try {
     json = rawText ? JSON.parse(rawText) : null;
   } catch {
-    const err = new Error(`Invalid JSON response:\n${rawText.slice(0, 800)}`);
-    err.apiUrl = apiUrl;
+    const err = new Error(`${primaryReason}\nDelta fallback invalid JSON:\n${rawText.slice(0, 500)}`);
+    err.apiUrl = fallbackApiUrl;
     throw err;
   }
 
-  const { url: resolvedUrl, name } = extractDeltaPdfUrl(json, params.attachmentId);
-  if (!resolvedUrl) {
-    const snippet = rawText ? rawText.slice(0, 800) : "Empty response";
-    const err = new Error(`No PDF key/URL returned by PenPencil schedule-details.\n${snippet}`);
-    err.apiUrl = apiUrl;
+  const { url: fallbackResolvedUrl, name: fallbackName } = extractDeltaPdfUrl(
+    json,
+    params.attachmentId,
+  );
+  if (!fallbackResolvedUrl) {
+    const err = new Error(
+      `${primaryReason}\nDelta fallback returned no PDF URL:\n${rawText.slice(0, 500)}`,
+    );
+    err.apiUrl = fallbackApiUrl;
     throw err;
   }
 
   return {
-    url: resolvedUrl,
-    name,
-    apiUrl,
+    url: fallbackResolvedUrl,
+    name: fallbackName,
+    apiUrl: fallbackApiUrl,
   };
 }
 

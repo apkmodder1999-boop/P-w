@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { handlePenPencilProxy } from './functions/api-penpencil/[[path]].js';
+import { handleDeltaGetPdfProxy } from './functions/api/get-pdf.js';
 
 const API_WORKERS = [
   'https://api.lrnt-api2.workers.dev',
@@ -39,6 +40,29 @@ function streamResolverProxyPlugin() {
         }
         const webReq = new Request(fullUrl, requestInit);
         const webRes = await handlePenPencilProxy(webReq, process.env);
+
+        const resHeaders = {};
+        webRes.headers.forEach((v, k) => {
+          resHeaders[k] = v;
+        });
+        res.writeHead(webRes.status, resHeaders);
+        res.end(await webRes.text());
+        return;
+      } catch (err) {
+        res.writeHead(502, {
+          'Content-Type': 'application/json;charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+        return;
+      }
+    }
+
+    if (req.url && req.url.startsWith('/api/get-pdf')) {
+      try {
+        const fullUrl = new URL(req.url, 'http://localhost:3000').toString();
+        const webReq = new Request(fullUrl, { method: (req.method || 'GET').toUpperCase() });
+        const webRes = await handleDeltaGetPdfProxy(webReq);
 
         const resHeaders = {};
         webRes.headers.forEach((v, k) => {
