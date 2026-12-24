@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { handlePenPencilProxy } from './functions/api-penpencil/[[path]].js';
 import { handleDeltaGetPdfProxy } from './functions/api/get-pdf.js';
+import { handleLoginProxy } from './functions/login-proxy/[[path]].js';
 
 const API_WORKERS = [
   'https://api.lrnt-api2.workers.dev',
@@ -63,6 +64,40 @@ function streamResolverProxyPlugin() {
         const fullUrl = new URL(req.url, 'http://localhost:3000').toString();
         const webReq = new Request(fullUrl, { method: (req.method || 'GET').toUpperCase() });
         const webRes = await handleDeltaGetPdfProxy(webReq);
+
+        const resHeaders = {};
+        webRes.headers.forEach((v, k) => {
+          resHeaders[k] = v;
+        });
+        res.writeHead(webRes.status, resHeaders);
+        res.end(await webRes.text());
+        return;
+      } catch (err) {
+        res.writeHead(502, {
+          'Content-Type': 'application/json;charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+        return;
+      }
+    }
+
+    if (req.url && (req.url.startsWith('/login-proxy/') || req.url === '/login-proxy')) {
+      try {
+        const method = (req.method || 'GET').toUpperCase();
+        const fullUrl = new URL(req.url, 'http://localhost:3000').toString();
+        const headers = new Headers();
+        for (const [key, val] of Object.entries(req.headers || {})) {
+          if (val !== undefined) {
+            headers.set(key, Array.isArray(val) ? val.join(', ') : String(val));
+          }
+        }
+        const requestInit = { method, headers };
+        if (method !== 'GET' && method !== 'HEAD') {
+          requestInit.body = await readNodeRequestBody(req);
+        }
+        const webReq = new Request(fullUrl, requestInit);
+        const webRes = await handleLoginProxy(webReq, '', process.env);
 
         const resHeaders = {};
         webRes.headers.forEach((v, k) => {

@@ -29,11 +29,54 @@
           if (localStorage.getItem("pw_static_theme") === "light") {
             document.documentElement.setAttribute("data-theme", "light");
           }
-          localStorage.setItem("learntopper_admin_access", "1");
-          localStorage.setItem("learntopper_session_token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7Il9pZCI6IjY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiIsImNvdW50cnlHcm91cCI6IklOIiwib3JnYW5pemF0aW9uIjp7Il9pZCI6IjVlYjM5M2VlOTVmYWI3NDY4YTc5ZDE4OSJ9LCJyb2xlcyI6WyI1YjI3YmQ5NjU4NDJmOTUwYTc3OGM2ZWYiXSwidHlwZSI6IlVTRVIiLCJ1c2VybmFtZSI6IjczNTQ1MDAwMjEifSwiZXhwIjoxNzk4MjA5NDkwLjg2OCwiaWF0IjoxNzk3NjA0NjkwLCJqdGkiOiJiRHhvWDJHTFJiLUpURzd0eVl3cUtnXzY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiJ9.45ZbiL-VU9JT7g0k3aw3FI3Ry2O6Yx6uPMrsAAKDCd0");
-          localStorage.setItem("learntopper_access_until", String(Date.now() + 365 * 24 * 60 * 60 * 1000));
+          function getCookie(name) {
+            var match = document.cookie.match(new RegExp("(?:^|; )" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "=([^;]*)"));
+            return match ? decodeURIComponent(match[1]) : "";
+          }
+          function getJwtExpMs(tok) {
+            try {
+              var part = String(tok || "").split(".")[1];
+              if (!part) return 0;
+              var b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+              while (b64.length % 4) b64 += "=";
+              var data = JSON.parse(atob(b64));
+              var exp = Number(data && data.exp || 0);
+              return exp > 0 ? (exp < 1e12 ? exp * 1000 : exp) : 0;
+            } catch (e) {
+              return 0;
+            }
+          }
+          var token = getCookie("pw_auth_token");
+          var expMs = Number(getCookie("pw_auth_exp") || 0);
+          if (!token) {
+            token = localStorage.getItem("learntopper_session_token") || "";
+            if (!expMs) expMs = Number(localStorage.getItem("learntopper_access_until") || 0);
+          }
+          if (!expMs && token) expMs = getJwtExpMs(token);
+          var isExpired = expMs > 0 && Date.now() >= expMs;
+          if (!token || isExpired) {
+            var isHttps = window.location.protocol === "https:";
+            var clearAttrs = isHttps
+              ? "; path=/; max-age=0; SameSite=None; Secure; Partitioned"
+              : "; path=/; max-age=0; SameSite=Lax";
+            document.cookie = "pw_auth_token=" + clearAttrs;
+            document.cookie = "pw_auth_exp=" + clearAttrs;
+            document.cookie = "pw_auth_token=; path=/; max-age=0; SameSite=Lax";
+            document.cookie = "pw_auth_exp=; path=/; max-age=0; SameSite=Lax";
+            localStorage.removeItem("learntopper_session_token");
+            localStorage.removeItem("learntopper_admin_access");
+            localStorage.removeItem("learntopper_access_until");
+            var next = encodeURIComponent("./index.html" + window.location.search + window.location.hash);
+            window.location.replace("./login.html?next=" + next);
+            return;
+          }
+          localStorage.setItem("learntopper_session_token", token);
+          localStorage.removeItem("learntopper_admin_access");
+          if (expMs > 0) {
+            localStorage.setItem("learntopper_access_until", String(expMs));
+          }
         } catch (e) {
-          // ignore
+          window.location.replace("./login.html");
         }
       })();
     </script>

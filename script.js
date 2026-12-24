@@ -8744,8 +8744,11 @@ function initSessionCountdown() {
       const remainingMs = expiry - Date.now();
 
       if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
-        label.textContent = "Active";
-        wrap.title = "Pure static portal active";
+        label.textContent = "Expired";
+        wrap.title = "Session expired";
+        if (expiry > 0) {
+          logoutAndClearCache();
+        }
         return false;
       }
 
@@ -8813,7 +8816,20 @@ async function logoutAndClearCache() {
     // ignore Cache Storage errors
   }
 
-  window.location.replace("./key.html");
+  try {
+    const isHttps = window.location.protocol === "https:";
+    const clearAttrs = isHttps
+      ? "; path=/; max-age=0; SameSite=None; Secure; Partitioned"
+      : "; path=/; max-age=0; SameSite=Lax";
+    document.cookie = `pw_auth_token=${clearAttrs}`;
+    document.cookie = `pw_auth_exp=${clearAttrs}`;
+    document.cookie = "pw_auth_token=; path=/; max-age=0; SameSite=Lax";
+    document.cookie = "pw_auth_exp=; path=/; max-age=0; SameSite=Lax";
+  } catch {
+    // ignore cookie errors
+  }
+
+  window.location.replace("./login.html");
 }
 
 window.logoutAndClearCache = logoutAndClearCache;

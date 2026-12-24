@@ -1,8 +1,30 @@
 const PENPENCIL_BASE_URL = 'https://api.penpencil.co';
+const DEFAULT_AUTH_WORKER_URL = 'https://pw-auth-worker.learn-topper.workers.dev';
 
-// Default Bearer token for PenPencil API requests (overridable via env.PENPENCIL_TOKEN)
+// Fallback Bearer token if env.PENPENCIL_TOKEN and pw-auth-worker /random are unavailable
 const DEFAULT_PENPENCIL_TOKEN =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7Il9pZCI6IjY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiIsImNvdW50cnlHcm91cCI6IklOIiwib3JnYW5pemF0aW9uIjp7Il9pZCI6IjVlYjM5M2VlOTVmYWI3NDY4YTc5ZDE4OSJ9LCJyb2xlcyI6WyI1YjI3YmQ5NjU4NDJmOTUwYTc3OGM2ZWYiXSwidHlwZSI6IlVTRVIiLCJ1c2VybmFtZSI6IjczNTQ1MDAwMjEifSwiZXhwIjoxNzk4MjA5NDkwLjg2OCwiaWF0IjoxNzk3NjA0NjkwLCJqdGkiOiJiRHhvWDJHTFJiLUpURzd0eVl3cUtnXzY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiJ9.45ZbiL-VU9JT7g0k3aw3FI3Ry2O6Yx6uPMrsAAKDCd0';
+
+async function fetchRandomBearerTokens(env = {}) {
+  try {
+    const workerBase = String(env?.AUTH_WORKER_URL || DEFAULT_AUTH_WORKER_URL).replace(/\/+$/, '');
+    const headers = { Accept: 'application/json' };
+    if (env?.AUTH_WORKER_API_KEY) {
+      headers['x-api-key'] = String(env.AUTH_WORKER_API_KEY).trim();
+    }
+    const res = await fetch(`${workerBase}/random`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    if (!Array.isArray(data)) return [];
+    return data.filter((t) => typeof t === 'string' && t.split('.').length === 3);
+  } catch {
+    return [];
+  }
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -100,23 +122,40 @@ export async function handlePenPencilProxy(request, env = {}, explicitSubpath = 
   }
 
   try {
-    const token =
-      (env && typeof env.PENPENCIL_TOKEN === 'string' && env.PENPENCIL_TOKEN.trim()) ||
-      DEFAULT_PENPENCIL_TOKEN;
-
-    const method = (request.method || 'GET').toUpperCase();
-    const fetchOptions = {
-      method,
-      headers: buildPenPencilHeaders(token, request.headers.get('content-type')),
-      signal: AbortSignal.timeout(20000),
-    };
-
-    if (method !== 'GET' && method !== 'HEAD') {
-      fetchOptions.body = await request.arrayBuffer();
+    const envToken =
+      env && typeof env.PENPENCIL_TOKEN === 'string' ? env.PENPENCIL_TOKEN.trim() : '';
+    const candidateTokens = [];
+    if (envToken) {
+      candidateTokens.push(envToken);
+    } else {
+      const poolTokens = await fetchRandomBearerTokens(env);
+      for (const t of poolTokens) {
+        if (!candidateTokens.includes(t)) candidateTokens.push(t);
+      }
+      if (!candidateTokens.includes(DEFAULT_PENPENCIL_TOKEN)) {
+        candidateTokens.push(DEFAULT_PENPENCIL_TOKEN);
+      }
     }
 
-    const upstreamRes = await fetch(targetUrl.toString(), fetchOptions);
-    const bodyText = await upstreamRes.text();
+    const method = (request.method || 'GET').toUpperCase();
+    const requestContentType = request.headers.get('content-type');
+    const requestBody = method !== 'GET' && method !== 'HEAD' ? await request.arrayBuffer() : null;
+
+    let upstreamRes = null;
+    let bodyText = '';
+    for (let i = 0; i < Math.min(candidateTokens.length, 3); i++) {
+      const fetchOptions = {
+        method,
+        headers: buildPenPencilHeaders(candidateTokens[i], requestContentType),
+        signal: AbortSignal.timeout(20000),
+      };
+      if (requestBody !== null) {
+        fetchOptions.body = requestBody.slice(0);
+      }
+      upstreamRes = await fetch(targetUrl.toString(), fetchOptions);
+      bodyText = await upstreamRes.text();
+      if (upstreamRes.status !== 401) break;
+    }
 
     return new Response(bodyText, {
       status: upstreamRes.status,

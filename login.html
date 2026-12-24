@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Login — Learn Topper</title>
+    <style>
+      :root {
+        --bg: #070d19;
+        --surface: #0f172a;
+        --surface-2: #162238;
+        --border: #24324d;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #2563eb;
+        --primary-hover: #1d4ed8;
+        --success: #16a34a;
+        --success-hover: #15803d;
+        --danger: #f87171;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        padding: 2rem 1rem 3rem;
+      }
+
+      .wrap {
+        width: 100%;
+        max-width: 460px;
+      }
+
+      .back-link {
+        color: #93c5fd;
+        text-decoration: none;
+        font-size: 0.82rem;
+        display: inline-block;
+        margin-bottom: 0.85rem;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 1.35rem;
+        margin-bottom: 1rem;
+      }
+
+      h1 {
+        margin: 0 0 0.25rem;
+        font-size: 1.25rem;
+        font-weight: 700;
+      }
+
+      .sub {
+        margin: 0 0 1.15rem;
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+
+      .field {
+        margin-bottom: 0.9rem;
+      }
+
+      label {
+        display: block;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--muted);
+        margin-bottom: 0.35rem;
+      }
+
+      input,
+      select {
+        width: 100%;
+        background: var(--surface-2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.65rem 0.75rem;
+        font-size: 0.92rem;
+        outline: none;
+      }
+
+      input:focus,
+      select:focus {
+        border-color: #3b82f6;
+      }
+
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        margin-top: 0.4rem;
+      }
+
+      button,
+      .btn-link {
+        border: none;
+        border-radius: 8px;
+        padding: 0.66rem 1rem;
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+      }
+
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: var(--primary);
+        color: #fff;
+        flex: 1 1 140px;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--primary-hover);
+      }
+
+      .btn-success {
+        background: var(--success);
+        color: #fff;
+        flex: 1 1 140px;
+      }
+
+      .btn-success:hover:not(:disabled) {
+        background: var(--success-hover);
+      }
+
+      .btn-secondary {
+        background: var(--surface-2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        font-size: 0.78rem;
+        padding: 0.48rem 0.78rem;
+      }
+
+      .resp-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 0.55rem;
+        font-size: 0.8rem;
+      }
+
+      .status-ok {
+        color: #4ade80;
+        font-weight: 700;
+      }
+
+      .status-err {
+        color: var(--danger);
+        font-weight: 700;
+      }
+
+      .url-box {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.5rem 0.7rem;
+        font-family: monospace;
+        font-size: 0.74rem;
+        color: #cbd5e1;
+        word-break: break-all;
+        margin-bottom: 0.65rem;
+      }
+
+      pre {
+        margin: 0;
+        background: #020617;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.8rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.78rem;
+        line-height: 1.5;
+        color: #e2e8f0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 340px;
+        overflow-y: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <section class="card">
+        <h1>Login with OTP</h1>
+        <p class="sub">Enter your mobile number to receive and verify your OTP.</p>
+
+        <div class="field">
+          <label for="numInput">Mobile Number</label>
+          <input
+            id="numInput"
+            type="text"
+            inputmode="numeric"
+            placeholder="91XXXXXXXXXX"
+            autocomplete="tel"
+          />
+        </div>
+
+        <div class="btn-row">
+          <button id="sendSmsBtn" class="btn-primary" type="button">Send OTP via SMS</button>
+          <button id="sendWaBtn" class="btn-success" type="button">Send OTP via WhatsApp</button>
+        </div>
+
+        <div class="field" style="margin-top: 1.15rem">
+          <label for="otpInput">OTP</label>
+          <input
+            id="otpInput"
+            type="text"
+            inputmode="numeric"
+            placeholder="Enter OTP"
+            autocomplete="one-time-code"
+          />
+        </div>
+
+        <div class="btn-row">
+          <button id="verifyOtpBtn" class="btn-success" type="button">Verify OTP</button>
+        </div>
+      </section>
+
+      <section class="card" id="responseCard" style="display: none">
+        <div class="resp-meta">
+          <span id="respStatus">—</span>
+          <span id="respTime" style="color: var(--muted)"></span>
+        </div>
+        <div id="respUrl" class="url-box"></div>
+        <pre id="respBody"></pre>
+        <div class="btn-row" style="margin-top: 0.75rem">
+          <a
+            id="openApiLink"
+            class="btn-link btn-secondary"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open API in New Tab
+          </a>
+          <button id="copyRespBtn" class="btn-secondary" type="button">Copy Response</button>
+          <button id="copyTokenBtn" class="btn-secondary" type="button" style="display: none">
+            Copy Token
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const BASE_URL = "/login-proxy";
+
+      const numInput = document.getElementById("numInput");
+      const otpInput = document.getElementById("otpInput");
+      const sendSmsBtn = document.getElementById("sendSmsBtn");
+      const sendWaBtn = document.getElementById("sendWaBtn");
+      const verifyOtpBtn = document.getElementById("verifyOtpBtn");
+
+      const responseCard = document.getElementById("responseCard");
+      const respStatus = document.getElementById("respStatus");
+      const respTime = document.getElementById("respTime");
+      const respUrl = document.getElementById("respUrl");
+      const respBody = document.getElementById("respBody");
+      const openApiLink = document.getElementById("openApiLink");
+      const copyRespBtn = document.getElementById("copyRespBtn");
+      const copyTokenBtn = document.getElementById("copyTokenBtn");
+
+      let lastResponseText = "";
+      let lastExtractedToken = "";
+
+      function getCookie(name) {
+        const match = document.cookie.match(
+          new RegExp("(?:^|; )" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "=([^;]*)"),
+        );
+        return match ? decodeURIComponent(match[1]) : "";
+      }
+
+      function setAuthCookie(name, value, maxAgeSeconds) {
+        const isHttps = window.location.protocol === "https:";
+        const maxAge = Math.max(0, Math.floor(maxAgeSeconds));
+        const attrs = isHttps
+          ? `; path=/; max-age=${maxAge}; SameSite=None; Secure; Partitioned`
+          : `; path=/; max-age=${maxAge}; SameSite=Lax`;
+        document.cookie = `${name}=${encodeURIComponent(value)}${attrs}`;
+      }
+
+      function decodeJwtExpMs(token) {
+        try {
+          const part = String(token || "").split(".")[1];
+          if (!part) return 0;
+          let b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+          while (b64.length % 4) b64 += "=";
+          const payload = JSON.parse(atob(b64));
+          const exp = Number(payload && payload.exp || 0);
+          return exp > 0 ? (exp < 1e12 ? exp * 1000 : exp) : 0;
+        } catch {
+          return 0;
+        }
+      }
+
+      function getSafeNextUrl() {
+        const raw = new URLSearchParams(window.location.search).get("next") || "";
+        const cleaned = raw.trim();
+        if ((cleaned.startsWith("./") || (cleaned.startsWith("/") && !cleaned.startsWith("//"))) && !/login\.html/i.test(cleaned)) {
+          return cleaned;
+        }
+        return "./index.html";
+      }
+
+      function getStoredSession() {
+        let token = getCookie("pw_auth_token");
+        let expMs = Number(getCookie("pw_auth_exp") || 0);
+        if (!token) {
+          try {
+            token = localStorage.getItem("learntopper_session_token") || "";
+            if (!expMs) expMs = Number(localStorage.getItem("learntopper_access_until") || 0);
+          } catch {}
+        }
+        if (!expMs && token) expMs = decodeJwtExpMs(token);
+        return { token, expMs };
+      }
+
+      // Already logged in with valid cookie/localStorage session -> go straight to content
+      (function redirectIfAuthenticated() {
+        const { token, expMs } = getStoredSession();
+        if (token && (!expMs || Date.now() < expMs)) {
+          window.location.replace(getSafeNextUrl());
+        }
+      })();
+
+      function saveSessionToCookie(parsed, token) {
+        const rawData = parsed?.raw?.data || parsed?.data || {};
+        const expRaw = Number(parsed?.expires_in || rawData?.expires_in || 0);
+        const expMs =
+          expRaw > 0
+            ? expRaw < 1e12
+              ? expRaw * 1000
+              : expRaw
+            : decodeJwtExpMs(token) || Date.now() + 7 * 24 * 60 * 60 * 1000;
+        const maxAgeSec = Math.max(60, Math.floor((expMs - Date.now()) / 1000));
+
+        setAuthCookie("pw_auth_token", token, maxAgeSec);
+        setAuthCookie("pw_auth_exp", String(expMs), maxAgeSec);
+        try {
+          localStorage.setItem("learntopper_session_token", token);
+          localStorage.setItem("learntopper_access_until", String(expMs));
+          localStorage.removeItem("learntopper_admin_access");
+          const user = parsed?.user || rawData?.user;
+          if (user) {
+            localStorage.setItem("pw_auth_user", JSON.stringify(user));
+          }
+        } catch {}
+      }
+
+      function findToken(obj) {
+        if (!obj || typeof obj !== "object") return "";
+        const direct =
+          obj.access_token ||
+          obj.accessToken ||
+          obj.token ||
+          obj.jwt ||
+          (obj.data &&
+            (obj.data.access_token || obj.data.accessToken || obj.data.token || obj.data.jwt)) ||
+          (obj.raw &&
+            obj.raw.data &&
+            (obj.raw.data.access_token || obj.raw.data.accessToken || obj.raw.data.token || obj.raw.data.jwt));
+        return typeof direct === "string" ? direct.trim() : "";
+      }
+
+      function setBusy(busy) {
+        sendSmsBtn.disabled = busy;
+        sendWaBtn.disabled = busy;
+        verifyOtpBtn.disabled = busy;
+      }
+
+      function showResult({ ok, statusText, url, bodyText, elapsedMs, token }) {
+        responseCard.style.display = "block";
+        respStatus.textContent = statusText;
+        respStatus.className = ok ? "status-ok" : "status-err";
+        respTime.textContent = elapsedMs != null ? `${elapsedMs} ms` : "";
+        respUrl.textContent = url;
+        respBody.textContent = bodyText;
+        openApiLink.href = url;
+        lastResponseText = bodyText;
+        lastExtractedToken = token || "";
+        copyTokenBtn.style.display = lastExtractedToken ? "inline-flex" : "none";
+      }
+
+      async function callEndpoint(path, queryObj) {
+        const query = new URLSearchParams(queryObj).toString();
+        const url = `${BASE_URL}${path}?${query}`;
+
+        setBusy(true);
+        showResult({
+          ok: true,
+          statusText: "Sending request...",
+          url,
+          bodyText: "Waiting for response...",
+          elapsedMs: null,
+          token: "",
+        });
+
+        const started = performance.now();
+        try {
+          const res = await fetch(url, {
+            method: "GET",
+            headers: { Accept: "application/json" },
+          });
+          const elapsedMs = Math.round(performance.now() - started);
+          const rawText = await res.text();
+
+          let displayText = rawText || "(Empty response body)";
+          let token = "";
+          let parsed = null;
+          try {
+            parsed = JSON.parse(rawText);
+            displayText = JSON.stringify(parsed, null, 2);
+            token = findToken(parsed);
+          } catch {}
+
+          const isVerifyCall = path === "/api/verify";
+          const loginSaved = Boolean(res.ok && isVerifyCall && token);
+          if (loginSaved) {
+            saveSessionToCookie(parsed, token);
+          }
+
+          showResult({
+            ok: res.ok,
+            statusText: loginSaved
+              ? "Login successful! Redirecting..."
+              : `HTTP ${res.status} ${res.statusText || ""}`.trim(),
+            url,
+            bodyText: displayText,
+            elapsedMs,
+            token,
+          });
+
+          if (loginSaved) {
+            setTimeout(() => {
+              window.location.replace(getSafeNextUrl());
+            }, 350);
+          }
+        } catch (err) {
+          const elapsedMs = Math.round(performance.now() - started);
+          showResult({
+            ok: false,
+            statusText: "Request Failed",
+            url,
+            bodyText: String(err && err.message ? err.message : err),
+            elapsedMs,
+            token: "",
+          });
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      function triggerSendOtp(smstype) {
+        const num = numInput.value.trim();
+        if (!num) {
+          showResult({
+            ok: false,
+            statusText: "Missing Number",
+            url: `${BASE_URL}/api/send-otp`,
+            bodyText: "Please enter a mobile number (e.g. 911234657890).",
+            elapsedMs: null,
+            token: "",
+          });
+          return;
+        }
+        callEndpoint("/api/send-otp", { num, smstype });
+      }
+
+      sendSmsBtn.addEventListener("click", () => triggerSendOtp("0"));
+      sendWaBtn.addEventListener("click", () => triggerSendOtp("1"));
+
+      verifyOtpBtn.addEventListener("click", () => {
+        const num = numInput.value.trim();
+        const otp = otpInput.value.trim();
+        if (!num || !otp) {
+          showResult({
+            ok: false,
+            statusText: "Missing Fields",
+            url: `${BASE_URL}/api/verify`,
+            bodyText: "Please enter both mobile number and OTP.",
+            elapsedMs: null,
+            token: "",
+          });
+          return;
+        }
+        callEndpoint("/api/verify", { num, otp });
+      });
+
+      copyRespBtn.addEventListener("click", async () => {
+        if (!lastResponseText) return;
+        try {
+          await navigator.clipboard.writeText(lastResponseText);
+          copyRespBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyRespBtn.textContent = "Copy Response";
+          }, 1200);
+        } catch {}
+      });
+
+      copyTokenBtn.addEventListener("click", async () => {
+        if (!lastExtractedToken) return;
+        try {
+          await navigator.clipboard.writeText(lastExtractedToken);
+          copyTokenBtn.textContent = "Token Copied!";
+          setTimeout(() => {
+            copyTokenBtn.textContent = "Copy Token";
+          }, 1200);
+        } catch {}
+      });
+    </script>
+  </body>
+</html>
