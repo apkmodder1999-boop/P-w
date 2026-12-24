@@ -4345,8 +4345,8 @@ if (el.videoModal) {
   });
 }
 
-// PDF Dialog Logic (direct fresh GetPdf fetching for Notes & DPP PDF tabs)
-const DELTA_GET_PDF_BASE = "https://www.deltastudy.in/api/GetPdf";
+// PDF Dialog Logic (fresh GetPdf fetching via /api/get-pdf proxy for Notes & DPP PDF tabs)
+const DELTA_GET_PDF_BASE = "/api/get-pdf";
 let pdfModalRequestToken = 0;
 
 function buildDeltaGetPdfUrl({ batchId, subjectId, pdfId, attachmentId }) {
@@ -4384,8 +4384,8 @@ async function fetchFreshDeltaPdfUrl(params) {
       headers: { Accept: "application/json" },
     });
   } catch (networkErr) {
-    const msg = networkErr?.message || "Network or CORS error";
-    const err = new Error(`${msg}\nDirect browser request to deltastudy.in/api/GetPdf was blocked or failed.`);
+    const msg = networkErr?.message || "Network error";
+    const err = new Error(`${msg}\nFailed to reach /api/get-pdf proxy.`);
     err.apiUrl = apiUrl;
     throw err;
   }
