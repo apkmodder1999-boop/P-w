@@ -292,6 +292,12 @@ const el = {
   pdfModalTopTitle: document.getElementById("pdfModalTopTitle"),
   pdfModalMainTitle: document.getElementById("pdfModalMainTitle"),
   pdfModalFilename: document.getElementById("pdfModalFilename"),
+  pdfModalStatus: document.getElementById("pdfModalStatus"),
+  pdfModalError: document.getElementById("pdfModalError"),
+  pdfModalErrorMsg: document.getElementById("pdfModalErrorMsg"),
+  pdfModalOpenApiLink: document.getElementById("pdfModalOpenApiLink"),
+  pdfModalRetryBtn: document.getElementById("pdfModalRetryBtn"),
+  pdfModalFallbackBtn: document.getElementById("pdfModalFallbackBtn"),
   closePdfBtn: document.getElementById("closePdfBtn"),
   seePdfBtn: document.getElementById("seePdfBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
@@ -2063,9 +2069,11 @@ function renderContentsList(container) {
   }
 
   // Notes & DPP Notes
+  const cleanSubjectId = safeDecodeURIComponent(subjectId || "");
   const cardsHtml = items
     .map((item) => {
       const fallbackTitle = item.topic || item.name || "Class Notes";
+      const pdfId = String(item._id || item.id || "").trim();
       const attachments = [];
 
       for (const hw of item.homeworkIds || []) {
@@ -2076,10 +2084,12 @@ function renderContentsList(container) {
             a.fileUrl ||
             (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
           const directUrl = toDirectStaticPwUrl(rawUrl);
-          if (directUrl) {
+          const attachmentId = String(a._id || a.id || "").trim();
+          if (directUrl || (batchId && cleanSubjectId && pdfId && attachmentId)) {
             attachments.push({
               title: cleanNotesTitle(a.name, hw.topic || fallbackTitle),
               url: directUrl,
+              attachmentId,
             });
           }
         }
@@ -2092,20 +2102,29 @@ function renderContentsList(container) {
           a.fileUrl ||
           (a.key ? `${a.baseUrl || "https://static.pw.live/"}${a.key}` : "");
         const directUrl = toDirectStaticPwUrl(rawUrl);
-        if (directUrl) {
+        const attachmentId = String(a._id || a.id || "").trim();
+        if (directUrl || (batchId && cleanSubjectId && pdfId && attachmentId)) {
           attachments.push({
             title: cleanNotesTitle(a.name, fallbackTitle),
             url: directUrl,
+            attachmentId,
           });
         }
       }
 
       if (attachments.length === 0 && item.url && /^https?:\/\//i.test(item.url)) {
-        attachments.push({ title: fallbackTitle, url: toDirectStaticPwUrl(item.url) });
+        attachments.push({
+          title: fallbackTitle,
+          url: toDirectStaticPwUrl(item.url),
+          attachmentId: "",
+        });
       }
 
       const displayTitle = attachments[0]?.title || fallbackTitle;
-      const pdfUrl = attachments[0]?.url || "";
+      const fallbackUrl = attachments[0]?.url || "";
+      const attachmentId = attachments[0]?.attachmentId || "";
+      const canFetchFresh = Boolean(batchId && cleanSubjectId && pdfId && attachmentId);
+      const hasAction = canFetchFresh || Boolean(fallbackUrl);
       const dateText = formatUploadedDate(item.startTime || item.date);
 
       return `
@@ -2116,12 +2135,12 @@ function renderContentsList(container) {
           </div>
           <div class="note-card-actions">
             ${
-              pdfUrl
+              hasAction
                 ? `
-                  <button class="note-action-btn" type="button" title="View Document" onclick="openPdfDialog('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}')">
+                  <button class="note-action-btn" type="button" title="View Document" onclick="openNotesPdfDialog('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(batchId || "")}', '${encodeAttrArg(cleanSubjectId)}', '${encodeAttrArg(pdfId)}', '${encodeAttrArg(attachmentId)}')">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                   </button>
-                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadDirectPdf('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(pdfUrl)}', this)">
+                  <button class="note-action-btn" type="button" title="Download Document" onclick="downloadNotesDirectPdf('${encodeAttrArg(displayTitle)}', '${encodeAttrArg(fallbackUrl)}', '${encodeAttrArg(batchId || "")}', '${encodeAttrArg(cleanSubjectId)}', '${encodeAttrArg(pdfId)}', '${encodeAttrArg(attachmentId)}', this)">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   </button>
                 `
@@ -4326,27 +4345,295 @@ if (el.videoModal) {
   });
 }
 
-// PDF Dialog Logic
+// PDF Dialog Logic (direct fresh GetPdf fetching for Notes & DPP PDF tabs)
+const DELTA_GET_PDF_BASE = "https://www.deltastudy.in/api/GetPdf";
+let pdfModalRequestToken = 0;
+
+function buildDeltaGetPdfUrl({ batchId, subjectId, pdfId, attachmentId }) {
+  const params = new URLSearchParams({
+    BatchId: String(batchId || "").trim(),
+    SubjectId: String(subjectId || "").trim(),
+    PdfId: String(pdfId || "").trim(),
+    AttachmentId: String(attachmentId || "").trim(),
+  });
+  return `${DELTA_GET_PDF_BASE}?${params.toString()}`;
+}
+
+function extractDeltaPdfUrl(json) {
+  const data = json?.data || json || {};
+  const key = String(data.key || "").trim();
+  const baseUrl = String(data.baseUrl || "https://static.pw.live/").trim();
+  if (key) {
+    const joined = `${baseUrl.replace(/\/+$/, "")}/${key.replace(/^\/+/, "")}`;
+    return toDirectStaticPwUrl(joined);
+  }
+  const directCandidate = data.url || data.download_url || data.fileUrl || json?.url || "";
+  if (directCandidate && /^https?:\/\//i.test(String(directCandidate).trim())) {
+    return toDirectStaticPwUrl(directCandidate);
+  }
+  return "";
+}
+
+async function fetchFreshDeltaPdfUrl(params) {
+  const apiUrl = buildDeltaGetPdfUrl(params);
+  let res;
+  try {
+    res = await fetch(apiUrl, {
+      method: "GET",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+  } catch (networkErr) {
+    const msg = networkErr?.message || "Network or CORS error";
+    const err = new Error(`${msg}\nDirect browser request to deltastudy.in/api/GetPdf was blocked or failed.`);
+    err.apiUrl = apiUrl;
+    throw err;
+  }
+
+  const rawText = await res.text().catch(() => "");
+  if (!res.ok) {
+    const snippet = rawText ? rawText.slice(0, 800) : res.statusText || "Request failed";
+    const err = new Error(`HTTP ${res.status}: ${snippet}`);
+    err.apiUrl = apiUrl;
+    throw err;
+  }
+
+  let json = null;
+  try {
+    json = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    const err = new Error(`Invalid JSON response:\n${rawText.slice(0, 800)}`);
+    err.apiUrl = apiUrl;
+    throw err;
+  }
+
+  const resolvedUrl = extractDeltaPdfUrl(json);
+  if (!resolvedUrl) {
+    const snippet = rawText ? rawText.slice(0, 800) : "Empty response";
+    const err = new Error(`No PDF URL returned by GetPdf API.\n${snippet}`);
+    err.apiUrl = apiUrl;
+    throw err;
+  }
+
+  return {
+    url: resolvedUrl,
+    name: String(json?.data?.name || "").trim(),
+    apiUrl,
+  };
+}
+
+function resetPdfModalUi() {
+  if (el.pdfModalStatus) {
+    el.pdfModalStatus.style.display = "none";
+    el.pdfModalStatus.textContent = "";
+  }
+  if (el.pdfModalError) {
+    el.pdfModalError.style.display = "none";
+  }
+  if (el.pdfModalErrorMsg) {
+    el.pdfModalErrorMsg.textContent = "";
+  }
+  if (el.pdfModalFallbackBtn) {
+    el.pdfModalFallbackBtn.style.display = "none";
+  }
+}
+
+function setPdfModalActionsEnabled(enabled) {
+  if (el.seePdfBtn) el.seePdfBtn.disabled = !enabled;
+  if (el.downloadPdfBtn) el.downloadPdfBtn.disabled = !enabled;
+}
+
+function showPdfModalError(error, apiUrl, fallbackUrl) {
+  if (el.pdfModalStatus) {
+    el.pdfModalStatus.style.display = "none";
+    el.pdfModalStatus.textContent = "";
+  }
+  if (el.pdfModalError) {
+    el.pdfModalError.style.display = "block";
+  }
+  if (el.pdfModalErrorMsg) {
+    el.pdfModalErrorMsg.textContent = error?.message || String(error || "Failed to fetch PDF URL");
+  }
+  if (el.pdfModalOpenApiLink) {
+    el.pdfModalOpenApiLink.href = apiUrl || error?.apiUrl || "#";
+  }
+  if (el.pdfModalFallbackBtn) {
+    el.pdfModalFallbackBtn.style.display = fallbackUrl ? "inline-flex" : "none";
+  }
+  setPdfModalActionsEnabled(false);
+}
+
+async function resolveNotesPdfIntoModal(activeState, token) {
+  const { deltaParams, fallbackUrl, title } = activeState;
+  const apiUrl = buildDeltaGetPdfUrl(deltaParams);
+  activeState.apiUrl = apiUrl;
+
+  resetPdfModalUi();
+  setPdfModalActionsEnabled(false);
+  if (el.pdfModalStatus) {
+    el.pdfModalStatus.textContent = "Fetching fresh PDF URL...";
+    el.pdfModalStatus.style.display = "block";
+  }
+  if (el.downloadBtnLabel) el.downloadBtnLabel.textContent = "Download";
+
+  try {
+    const result = await fetchFreshDeltaPdfUrl(deltaParams);
+    if (token !== pdfModalRequestToken || state.activePdf !== activeState) return;
+    activeState.url = result.url;
+    const resolvedTitle = result.name ? cleanNotesTitle(result.name, title) : title;
+    activeState.filename = cleanPdfFilename(resolvedTitle);
+    el.pdfModalFilename.textContent = activeState.filename;
+    resetPdfModalUi();
+    setPdfModalActionsEnabled(true);
+  } catch (err) {
+    if (token !== pdfModalRequestToken || state.activePdf !== activeState) return;
+    activeState.url = "";
+    showPdfModalError(err, apiUrl, fallbackUrl);
+  }
+}
+
+window.openNotesPdfDialog = async function (
+  encodedTitle,
+  encodedFallbackUrl,
+  encodedBatchId,
+  encodedSubjectId,
+  encodedPdfId,
+  encodedAttachmentId,
+) {
+  const title = safeDecodeURIComponent(encodedTitle);
+  const fallbackUrl = toDirectStaticPwUrl(safeDecodeURIComponent(encodedFallbackUrl));
+  const batchId = safeDecodeURIComponent(encodedBatchId);
+  const subjectId = safeDecodeURIComponent(encodedSubjectId);
+  const pdfId = safeDecodeURIComponent(encodedPdfId);
+  const attachmentId = safeDecodeURIComponent(encodedAttachmentId);
+
+  if (!(batchId && subjectId && pdfId && attachmentId)) {
+    window.openPdfDialog(encodedTitle, encodedFallbackUrl);
+    return;
+  }
+
+  const filename = cleanPdfFilename(title);
+  const token = ++pdfModalRequestToken;
+  const activeState = {
+    title,
+    url: "",
+    fallbackUrl,
+    apiUrl: buildDeltaGetPdfUrl({ batchId, subjectId, pdfId, attachmentId }),
+    filename,
+    deltaParams: { batchId, subjectId, pdfId, attachmentId },
+  };
+  state.activePdf = activeState;
+
+  el.pdfModalTopTitle.textContent = title;
+  el.pdfModalMainTitle.textContent = title;
+  el.pdfModalFilename.textContent = filename;
+  if (el.downloadBtnLabel) el.downloadBtnLabel.textContent = "Download";
+  el.pdfModal.style.display = "flex";
+
+  await resolveNotesPdfIntoModal(activeState, token);
+};
+
+window.downloadNotesDirectPdf = async function (
+  encodedTitle,
+  encodedFallbackUrl,
+  encodedBatchId,
+  encodedSubjectId,
+  encodedPdfId,
+  encodedAttachmentId,
+  triggerBtn = null,
+) {
+  const title = safeDecodeURIComponent(encodedTitle);
+  const fallbackUrl = toDirectStaticPwUrl(safeDecodeURIComponent(encodedFallbackUrl));
+  const batchId = safeDecodeURIComponent(encodedBatchId);
+  const subjectId = safeDecodeURIComponent(encodedSubjectId);
+  const pdfId = safeDecodeURIComponent(encodedPdfId);
+  const attachmentId = safeDecodeURIComponent(encodedAttachmentId);
+
+  if (!(batchId && subjectId && pdfId && attachmentId)) {
+    return window.downloadDirectPdf(encodedTitle, encodedFallbackUrl, triggerBtn);
+  }
+
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.style.opacity = "0.55";
+  }
+
+  const deltaParams = { batchId, subjectId, pdfId, attachmentId };
+  try {
+    const result = await fetchFreshDeltaPdfUrl(deltaParams);
+    const resolvedTitle = result.name ? cleanNotesTitle(result.name, title) : title;
+    await downloadPdfToDevice(result.url, resolvedTitle);
+  } catch (err) {
+    const filename = cleanPdfFilename(title);
+    const apiUrl = err?.apiUrl || buildDeltaGetPdfUrl(deltaParams);
+    ++pdfModalRequestToken;
+    state.activePdf = {
+      title,
+      url: "",
+      fallbackUrl,
+      apiUrl,
+      filename,
+      deltaParams,
+    };
+    el.pdfModalTopTitle.textContent = title;
+    el.pdfModalMainTitle.textContent = title;
+    el.pdfModalFilename.textContent = filename;
+    if (el.downloadBtnLabel) el.downloadBtnLabel.textContent = "Download";
+    el.pdfModal.style.display = "flex";
+    showPdfModalError(err, apiUrl, fallbackUrl);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.style.opacity = "";
+    }
+  }
+};
+
 window.openPdfDialog = function (encodedTitle, encodedUrl) {
   const title = safeDecodeURIComponent(encodedTitle);
   const url = toDirectStaticPwUrl(safeDecodeURIComponent(encodedUrl));
   const filename = cleanPdfFilename(title);
 
-  state.activePdf = { title, url, filename };
+  ++pdfModalRequestToken;
+  state.activePdf = { title, url, fallbackUrl: url, apiUrl: "", filename, deltaParams: null };
 
   el.pdfModalTopTitle.textContent = title;
   el.pdfModalMainTitle.textContent = title;
   el.pdfModalFilename.textContent = filename;
   el.downloadBtnLabel.textContent = "Download";
-  el.downloadPdfBtn.disabled = false;
+  resetPdfModalUi();
+  setPdfModalActionsEnabled(Boolean(url));
 
   el.pdfModal.style.display = "flex";
 };
 
 if (el.closePdfBtn) {
   el.closePdfBtn.addEventListener("click", () => {
+    ++pdfModalRequestToken;
     el.pdfModal.style.display = "none";
+    resetPdfModalUi();
     state.activePdf = null;
+  });
+}
+
+if (el.pdfModalRetryBtn) {
+  el.pdfModalRetryBtn.addEventListener("click", async () => {
+    if (!state.activePdf?.deltaParams) return;
+    const token = ++pdfModalRequestToken;
+    await resolveNotesPdfIntoModal(state.activePdf, token);
+  });
+}
+
+if (el.pdfModalFallbackBtn) {
+  el.pdfModalFallbackBtn.addEventListener("click", () => {
+    if (!state.activePdf?.fallbackUrl) return;
+    state.activePdf.url = state.activePdf.fallbackUrl;
+    resetPdfModalUi();
+    if (el.pdfModalStatus) {
+      el.pdfModalStatus.textContent = "Using fallback URL.";
+      el.pdfModalStatus.style.display = "block";
+    }
+    setPdfModalActionsEnabled(true);
   });
 }
 
@@ -4396,7 +4683,9 @@ if (el.downloadPdfBtn) {
 if (el.pdfModal) {
   el.pdfModal.addEventListener("click", (e) => {
     if (e.target === el.pdfModal) {
+      ++pdfModalRequestToken;
       el.pdfModal.style.display = "none";
+      resetPdfModalUi();
       state.activePdf = null;
     }
   });

@@ -351,6 +351,15 @@
           </div>
           <h2 id="pdfModalMainTitle" class="pdf-main-title">Class Notes</h2>
           <div id="pdfModalFilename" class="pdf-filename-pill">Class_Notes.pdf</div>
+          <div id="pdfModalStatus" class="pdf-status-text" style="display: none"></div>
+          <div id="pdfModalError" class="pdf-error-box" style="display: none">
+            <pre id="pdfModalErrorMsg" class="pdf-error-msg"></pre>
+            <div class="pdf-error-actions">
+              <a id="pdfModalOpenApiLink" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">Open API in New Tab</a>
+              <button id="pdfModalRetryBtn" class="btn btn-blue" type="button">Retry</button>
+              <button id="pdfModalFallbackBtn" class="btn btn-green" type="button" style="display: none">Use Fallback URL</button>
+            </div>
+          </div>
 
           <div class="pdf-actions-grid">
             <button id="seePdfBtn" class="btn btn-blue" type="button">

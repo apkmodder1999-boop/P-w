@@ -1101,6 +1101,49 @@ body {
   margin-top: 1.4rem;
 }
 
+.pdf-status-text {
+  margin-top: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.pdf-error-box {
+  width: 100%;
+  margin-top: 0.85rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  text-align: left;
+}
+
+.pdf-error-msg {
+  margin: 0;
+  font-family: monospace;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: #f87171;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 130px;
+  overflow-y: auto;
+}
+
+.pdf-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.pdf-error-actions .btn {
+  font-size: 0.76rem;
+  padding: 0.45rem 0.75rem;
+  flex: 1 1 auto;
+  text-align: center;
+  text-decoration: none;
+}
+
 /* Player Choice Modal (Inbuilt vs External Redirect Player) */
 .player-choice-card {
   width: calc(100vw - 2rem);
