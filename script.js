@@ -54,6 +54,7 @@ async function fetchWithApiFallback(endpointPath, options = {}) {
   throw lastError || new Error("All API fallback workers failed.");
 }
 
+const PENPENCIL_PROXY_BASE = "/api-penpencil";
 const BATCHES_JSON_URL = "https://rarestudy.github.io/rarestudy/batches.json";
 const HLS_JS_CDN = "https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js";
 const SHAKA_CDN = "https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.js";
@@ -310,13 +311,13 @@ if (el.mainVideoPlayer) {
   el.mainVideoPlayer.oncontextmenu = () => false;
 }
 
-// Utility: Normalize API request with timeout, worker fallback, and graceful error handling
+// Utility: Normalize API request with timeout, worker fallback (only for stream workers), and full error body surfacing
 async function apiGet(endpoint, timeoutMs = 25000) {
-  const isFullUrl = endpoint.startsWith("http");
+  const isDirectUrl = endpoint.startsWith("http") || endpoint.startsWith(`${PENPENCIL_PROXY_BASE}/`);
   const cleanPath = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  const maxAttempts = isFullUrl ? 1 : API_WORKERS.length;
+  const maxAttempts = isDirectUrl ? 1 : API_WORKERS.length;
   const now = Date.now();
-  if (!isFullUrl) {
+  if (!isDirectUrl) {
     const allCool = API_WORKERS.every((_, i) => (apiWorkerCooldownUntil[i] || 0) > now);
     if (allCool) {
       apiWorkerCooldownUntil.fill(0);
@@ -324,11 +325,11 @@ async function apiGet(endpoint, timeoutMs = 25000) {
   }
   let lastError = null;
 
-  for (let pass = 0; pass < (isFullUrl ? 1 : 2); pass++) {
+  for (let pass = 0; pass < (isDirectUrl ? 1 : 2); pass++) {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const idx = (apiWorkerCursor + attempt) % API_WORKERS.length;
-      if (!isFullUrl && pass === 0 && now < (apiWorkerCooldownUntil[idx] || 0)) continue;
-      const url = isFullUrl ? endpoint : `${API_WORKERS[idx]}${cleanPath}`;
+      if (!isDirectUrl && pass === 0 && now < (apiWorkerCooldownUntil[idx] || 0)) continue;
+      const url = isDirectUrl ? endpoint : `${API_WORKERS[idx]}${cleanPath}`;
 
       const controller = new AbortController();
       const timer = setTimeout(() => {
@@ -346,18 +347,27 @@ async function apiGet(endpoint, timeoutMs = 25000) {
         });
         clearTimeout(timer);
 
-        if (!isFullUrl && (res.status === 429 || res.status >= 500)) {
+        if (!isDirectUrl && (res.status === 429 || res.status >= 500)) {
           apiWorkerCooldownUntil[idx] = Date.now() + 25 * 1000;
           lastError = new Error(`HTTP ${res.status}: ${res.statusText}`);
           continue;
         }
 
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-        if (!isFullUrl) apiWorkerCursor = idx;
+        if (!res.ok) {
+          let errBody = "";
+          try {
+            errBody = (await res.text()).trim();
+          } catch {
+            errBody = "";
+          }
+          const detail = errBody ? `\n${errBody.slice(0, 1200)}` : "";
+          throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}${detail}`);
+        }
+        if (!isDirectUrl) apiWorkerCursor = idx;
         return await res.json();
       } catch (err) {
         clearTimeout(timer);
-        if (!isFullUrl && (err?.name === "AbortError" || String(err?.message || "").includes("Failed to fetch"))) {
+        if (!isDirectUrl && (err?.name === "AbortError" || String(err?.message || "").includes("Failed to fetch"))) {
           apiWorkerCooldownUntil[idx] = Date.now() + 15 * 1000;
         }
         const msg = String(err?.message || "").toLowerCase();
@@ -366,7 +376,7 @@ async function apiGet(endpoint, timeoutMs = 25000) {
         } else {
           lastError = err;
         }
-        if (isFullUrl) throw lastError;
+        if (isDirectUrl) throw lastError;
       }
     }
   }
@@ -1351,10 +1361,9 @@ async function renderSubjectsView(batchId) {
     let batchName = "Batch Subjects";
 
     let lastApiError = null;
+    const batchDetailsEndpoint = `${PENPENCIL_PROXY_BASE}/v3/batches/${encodeURIComponent(batchId)}/details`;
     try {
-      const detRes = await apiGetCached(
-        `/batch/${encodeURIComponent(batchId)}/details`,
-      );
+      const detRes = await apiGetCached(batchDetailsEndpoint);
       if (detRes?.data?.name) batchName = detRes.data.name;
       if (Array.isArray(detRes?.data?.subjects) && detRes.data.subjects.length > 0) {
         subjects = detRes.data.subjects;
@@ -1368,7 +1377,6 @@ async function renderSubjectsView(batchId) {
     if (token !== state.routeToken) return;
 
     if (subjects.length === 0) {
-      const directApiUrl = `${getActiveApiBase()}/batch/${encodeURIComponent(batchId)}/details`;
       const errDetail = lastApiError ? (lastApiError.message || String(lastApiError)) : "Empty subjects data returned from API";
       el.contentView.innerHTML = `
         <div class="item-row" style="flex-direction:column;justify-content:center;padding:3rem 1.5rem;text-align:center;gap:1rem;">
@@ -1376,7 +1384,7 @@ async function renderSubjectsView(batchId) {
           <div style="font-family:monospace;font-size:0.8rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:650px;word-break:break-all;white-space:pre-wrap;text-align:left;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(errDetail)}</div>
           <div style="display:flex;gap:1rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
             <button type="button" class="btn btn-secondary" onclick="location.reload()">Retry</button>
-            <a href="${escapeHtml(directApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+            <a href="${escapeHtml(batchDetailsEndpoint)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
               <span>Open API in New Tab</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
             </a>
@@ -1426,15 +1434,15 @@ async function renderSubjectsView(batchId) {
     `;
   } catch (err) {
     if (token !== state.routeToken) return;
-    const directApiUrl = `${getActiveApiBase()}/batch/${encodeURIComponent(batchId)}/details`;
+    const directApiUrl = `${PENPENCIL_PROXY_BASE}/v3/batches/${encodeURIComponent(batchId)}/details`;
     el.contentView.innerHTML = `
       <div class="item-row" style="flex-direction:column;justify-content:center;padding:3rem 1.5rem;text-align:center;gap:1rem;">
         <div style="font-weight:700;font-size:1.1rem;color:#ef4444;">Unable to load batch details</div>
-        <div style="font-family:monospace;font-size:0.85rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:600px;word-break:break-all;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(err.message || "Unknown error")}</div>
+        <div style="font-family:monospace;font-size:0.85rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:600px;word-break:break-all;white-space:pre-wrap;text-align:left;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(err.message || "Unknown error")}</div>
         <div style="display:flex;gap:1rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
           <button type="button" class="btn btn-secondary" onclick="location.reload()">Retry</button>
           <a href="${escapeHtml(directApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
-            <span>Open API in New Browser</span>
+            <span>Open API in New Tab</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
           </a>
         </div>
@@ -1461,7 +1469,7 @@ async function renderTopicsView(batchId, subjectId) {
     resolveSubjectHexId(batchId, cleanSubjectId).catch(() => {});
     ensureHlsLoaded();
     const res = await apiGetCached(
-      `/batch/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=1`,
+      `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=1`,
     );
 
     if (token !== state.routeToken) return;
@@ -1476,7 +1484,7 @@ async function renderTopicsView(batchId, subjectId) {
       for (let p = 2; p <= totalPages; p++) {
         pagePromises.push(
           apiGetCached(
-            `/batch/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=${p}`,
+            `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=${p}`,
           ).catch(() => null),
         );
       }
@@ -1536,7 +1544,21 @@ async function renderTopicsView(batchId, subjectId) {
     `;
   } catch (err) {
     if (token !== state.routeToken) return;
-    el.contentView.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Error loading chapters: ${escapeHtml(err.message)}</div>`;
+    const cleanSubjectId = safeDecodeURIComponent(subjectId || "");
+    const topicsApiUrl = `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/topics?page=1`;
+    el.contentView.innerHTML = `
+      <div class="item-row" style="flex-direction:column;justify-content:center;padding:3rem 1.5rem;text-align:center;gap:1rem;">
+        <div style="font-weight:700;font-size:1.1rem;color:#ef4444;">Error loading chapters</div>
+        <div style="font-family:monospace;font-size:0.8rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:650px;word-break:break-all;white-space:pre-wrap;text-align:left;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(err.message || "Unknown error")}</div>
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;justify-content:center;margin-top:0.5rem;">
+          <button type="button" class="btn btn-secondary" onclick="location.reload()">Retry</button>
+          <a href="${escapeHtml(topicsApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+            <span>Open API in New Tab</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+          </a>
+        </div>
+      </div>
+    `;
   }
 }
 
@@ -1627,9 +1649,8 @@ async function fetchAndRenderContentPage(page) {
 
   try {
     const cleanSubjectId = decodeURIComponent(pState.subjectId);
-    const res = await apiGetCached(
-      `/batch/${encodeURIComponent(pState.batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/contents?tag=${encodeURIComponent(pState.topicId)}&contentType=${encodeURIComponent(pState.tab)}&page=${page}`,
-    );
+    const contentsApiUrl = `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(pState.batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/contents?tag=${encodeURIComponent(pState.topicId)}&contentType=${encodeURIComponent(pState.tab)}&page=${page}`;
+    const res = await apiGetCached(contentsApiUrl);
 
     if (token !== state.routeToken || pState.tab !== activeTab) return;
 
@@ -1653,7 +1674,17 @@ async function fetchAndRenderContentPage(page) {
     renderContentsList(area);
   } catch (err) {
     if (page === 1) {
-      area.innerHTML = `<div class="item-row" style="justify-content:center;padding:2rem;color:#ef4444;">Failed to load ${pState.tab}: ${escapeHtml(err.message)}</div>`;
+      const cleanSubjectId = safeDecodeURIComponent(pState.subjectId || "");
+      const contentsApiUrl = `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(pState.batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/contents?tag=${encodeURIComponent(pState.topicId)}&contentType=${encodeURIComponent(pState.tab)}&page=${page}`;
+      area.innerHTML = `
+        <div class="item-row" style="flex-direction:column;justify-content:center;padding:2.5rem 1.5rem;text-align:center;gap:1rem;">
+          <div style="font-weight:700;font-size:1rem;color:#ef4444;">Failed to load ${escapeHtml(pState.tab)}</div>
+          <div style="font-family:monospace;font-size:0.8rem;background:rgba(239,68,68,0.1);padding:0.75rem 1rem;border-radius:8px;color:#fca5a5;max-width:650px;word-break:break-all;white-space:pre-wrap;text-align:left;border:1px solid rgba(239,68,68,0.3);">${escapeHtml(err.message || "Unknown error")}</div>
+          <a href="${escapeHtml(contentsApiUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+            <span>Open API in New Tab</span>
+          </a>
+        </div>
+      `;
     } else if (loadMoreBtn) {
       loadMoreBtn.disabled = false;
       loadMoreBtn.textContent = "Retry Load More";
@@ -1741,7 +1772,7 @@ async function renderScheduleDetailsView(batchId, subjectId, scheduleId, topicId
       resolveTopicMeta(batchId, cleanSubjectId, cleanTopicId).catch(() => {});
     }
     const res = await apiGetCached(
-      `/v1/batches/${batchId}/subject/${encodeURIComponent(cleanSubjectId)}/schedule/${encodeURIComponent(scheduleId)}/schedule-details`,
+      `${PENPENCIL_PROXY_BASE}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(cleanSubjectId)}/schedule/${encodeURIComponent(scheduleId)}/schedule-details`,
     );
     if (token !== state.routeToken) return;
 
@@ -2614,7 +2645,7 @@ async function resolveSubjectMeta(batchId, subjectId) {
   let subjects = [];
   try {
     const detRes = await apiGetCached(
-      `/batch/${encodeURIComponent(batchId)}/details`,
+      `${PENPENCIL_PROXY_BASE}/v3/batches/${encodeURIComponent(batchId)}/details`,
     );
     if (Array.isArray(detRes?.data?.subjects)) {
       subjects = detRes.data.subjects;
@@ -2683,7 +2714,7 @@ async function resolveTopicMeta(
   const apiSub = mappedSubSlug || cleanSub;
   try {
     const firstRes = await apiGetCached(
-      `/batch/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(apiSub)}/topics?page=1`,
+      `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(apiSub)}/topics?page=1`,
     );
 
     const firstTopics = Array.isArray(firstRes?.data) ? firstRes.data : [];
@@ -2697,7 +2728,7 @@ async function resolveTopicMeta(
         const totalPages = Math.ceil(totalCount / limit);
         for (let p = 2; p <= totalPages; p++) {
           const pRes = await apiGetCached(
-            `/batch/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(apiSub)}/topics?page=${p}`,
+            `${PENPENCIL_PROXY_BASE}/v2/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(apiSub)}/topics?page=${p}`,
           ).catch(() => null);
           if (Array.isArray(pRes?.data)) {
             pRes.data.forEach((t) => cacheTopicMeta(batchId, subKeys, t));
@@ -7144,7 +7175,7 @@ function initWatchPage() {
       let res;
       try {
         res = await fetch(
-          `${API_WORKERS[0]}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
+          `${PENPENCIL_PROXY_BASE}/v1/batches/${encodeURIComponent(batchId)}/subject/${encodeURIComponent(sub)}/schedule/${encodeURIComponent(lectureId)}/schedule-details`,
           { signal: controller.signal, headers: { Accept: "application/json" } },
         );
       } finally {
@@ -7224,7 +7255,7 @@ function initWatchPage() {
       }, 5000);
       let res;
       try {
-        res = await fetch(`${API_WORKERS[0]}${endpoint}`, {
+        res = await fetch(`${PENPENCIL_PROXY_BASE}${endpoint}`, {
           signal: controller.signal,
           headers: { Accept: "application/json" },
         });

@@ -1,0 +1,159 @@
+const PENPENCIL_BASE_URL = 'https://api.penpencil.co';
+
+// Default Bearer token for PenPencil API requests (overridable via env.PENPENCIL_TOKEN)
+const DEFAULT_PENPENCIL_TOKEN =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7Il9pZCI6IjY2MzIwMTE1Njg4Y2MwMTg0MDFmMWU0ZiIsImNvdW50cnlHcm91cCI6IklOIiwib3JnYW5pemF0aW9uIjp7Il9pZCI6IjVlYjM5M2VlOTVmYWI3NDY4YTc5ZDE4OSJ9LCJyb2xlcyI6WyI1YjI3YmQ5NjU4NDJmOTUwYTc3OGM2ZWYiXSwidHlwZSI6IlVTRVIiLCJ1c2VybmFtZSI6Ijk1ODA3NjAxNjcifSwiZXhwIjoxNzk4NjkxMjA4LjIwNywiaWF0IjoxNzk4MDg2NDA4LCJqdGkiOiJpQW5GZm1mMlQyVzRKYnlLVnBGdTlnXzY2MzIwMTE1Njg4Y2MwMTg0MDFmMWU0ZiJ9.0-p_F098dLZVVacnTI3lMIW8Wq0_yLb4MGBZzoYPJjs';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': '*',
+};
+
+function buildPenPencilHeaders(token, contentType) {
+  return {
+    accept: '*/*',
+    'accept-language': 'en-GB,en-US;q=0.9,en;q=0.8',
+    audiocodeccapability:
+      '{"AAC-LC":{"isSupported":true,"Profile":[{"container":"audio/mp4","supported":true},{"container":"audio/webm","supported":false},{"container":"audio/ogg","supported":false}]},"HE-AAC v1":{"isSupported":true,"Profile":[{"container":"audio/mp4","supported":true},{"container":"audio/webm","supported":false},{"container":"audio/ogg","supported":false}]},"HE-AAC v2":{"isSupported":true,"Profile":[{"container":"audio/mp4","supported":true},{"container":"audio/webm","supported":false},{"container":"audio/ogg","supported":false}]}}',
+    authorization: `Bearer ${token}`,
+    'cache-control': 'no-cache',
+    'client-id': '5eb393ee95fab7468a79d189',
+    'client-type': 'WEB',
+    'client-version': '201',
+    'content-type': contentType || 'application/json',
+    devicememory: '8192',
+    devicestreamingtechnology:
+      '{"dash":{"isSupported":true,"formats":["mp4","m4a"],"codecs":["avc1","aac"]},"hls":{"isSupported":false,"formats":[],"codecs":[]}}',
+    devicetype: 'desktop',
+    drmcapability:
+      '{"aesSupport":"yes","fairPlayDrmSupport":"no","playreadyDrmSupport":"no","widevineDRMSupport":"yes"}',
+    frameratecapability: '{"videoQuality":"720p (HD)"}',
+    networktype: '4g',
+    origin: 'https://www.pw.live',
+    pragma: 'no-cache',
+    priority: 'u=1, i',
+    randomid: '511b10b6-5a6e-4045-a22a-76c781d003bb',
+    referer: 'https://www.pw.live/',
+    screenresolution: '1470 x 956',
+    'user-agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+    videocodeccapability:
+      '{"Hevc":{"isSupported":"true","Profile":[{"name":"Main"},{"name":"Main 10"},{"name":"Main 12"},{"name":"Main 4:2:2 10"},{"name":"Main 4:2:2 12"},{"name":"Main 4:4:4"},{"name":"Main 4:4:4 10"},{"name":"Main 4:4:4 12"},{"name":"Main 4:4:4 16 Intra"}]},"AV1":{"isSupported":"true","Profile":[{"name":"Main"},{"name":"High"},{"name":"Professional"}]}}',
+    'x-sdk-version': '0.0.20',
+  };
+}
+
+function sanitizeProxySubpath(rawPath) {
+  const cleaned = String(rawPath || '').replace(/^\/+/, '');
+  if (!cleaned) return null;
+  if (cleaned.includes('..') || cleaned.includes('\\') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function resolvePenPencilTargetUrl(requestUrl, explicitSubpath = '') {
+  const incomingUrl = new URL(requestUrl, 'http://localhost:3000');
+  let subpath = explicitSubpath;
+
+  if (!subpath) {
+    const marker = '/api-penpencil/';
+    const idx = incomingUrl.pathname.indexOf(marker);
+    if (idx !== -1) {
+      subpath = incomingUrl.pathname.slice(idx + marker.length);
+    } else if (incomingUrl.pathname.startsWith('/api/penpencil-proxy')) {
+      subpath = incomingUrl.searchParams.get('path') || 'v1/videos/video-url-details';
+      incomingUrl.searchParams.delete('path');
+    }
+  }
+
+  const safeSubpath = sanitizeProxySubpath(subpath);
+  if (!safeSubpath) return null;
+
+  const targetUrl = new URL(`${PENPENCIL_BASE_URL}/${safeSubpath}`);
+  if (targetUrl.origin !== PENPENCIL_BASE_URL) return null;
+  targetUrl.search = incomingUrl.search;
+  return targetUrl;
+}
+
+export async function handlePenPencilProxy(request, env = {}, explicitSubpath = '') {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const targetUrl = resolvePenPencilTargetUrl(request.url, explicitSubpath);
+  if (!targetUrl) {
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Invalid or missing PenPencil API endpoint path after /api-penpencil/',
+      }),
+      {
+        status: 400,
+        headers: {
+          'Content-Type': 'application/json;charset=utf-8',
+          ...CORS_HEADERS,
+        },
+      },
+    );
+  }
+
+  try {
+    const token =
+      (env && typeof env.PENPENCIL_TOKEN === 'string' && env.PENPENCIL_TOKEN.trim()) ||
+      DEFAULT_PENPENCIL_TOKEN;
+
+    const method = (request.method || 'GET').toUpperCase();
+    const fetchOptions = {
+      method,
+      headers: buildPenPencilHeaders(token, request.headers.get('content-type')),
+      signal: AbortSignal.timeout(20000),
+    };
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      fetchOptions.body = await request.arrayBuffer();
+    }
+
+    const upstreamRes = await fetch(targetUrl.toString(), fetchOptions);
+    const bodyText = await upstreamRes.text();
+
+    return new Response(bodyText, {
+      status: upstreamRes.status,
+      headers: {
+        'Content-Type': upstreamRes.headers.get('content-type') || 'application/json;charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        ...CORS_HEADERS,
+      },
+    });
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: String(err?.message || 'Failed to reach PenPencil API'),
+        endpoint: targetUrl.toString(),
+      }),
+      {
+        status: 502,
+        headers: {
+          'Content-Type': 'application/json;charset=utf-8',
+          ...CORS_HEADERS,
+        },
+      },
+    );
+  }
+}
+
+// Cloudflare Pages Functions handler (/api-penpencil/*)
+export async function onRequest(context) {
+  const pathParam = context?.params?.path;
+  const subpath = Array.isArray(pathParam) ? pathParam.join('/') : String(pathParam || '');
+  return handlePenPencilProxy(context.request, context.env, subpath);
+}
+
+// Standalone Cloudflare Worker handler
+export default {
+  async fetch(request, env) {
+    return handlePenPencilProxy(request, env);
+  },
+};
