@@ -104,6 +104,57 @@ export async function handlePenPencilProxy(request, env = {}, explicitSubpath = 
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
+  const incomingUrl = new URL(request.url, 'http://localhost:3000');
+  const rawMarker = '/api-penpencil/';
+  const markerIdx = incomingUrl.pathname.indexOf(rawMarker);
+  const derivedSubpath =
+    explicitSubpath ||
+    (markerIdx !== -1 ? incomingUrl.pathname.slice(markerIdx + rawMarker.length) : '');
+  const normalizedSubpath = String(derivedSubpath || '').replace(/^\/+|\/+$/g, '').toLowerCase();
+
+  // Route: /api-penpencil/token -> proxies pw-auth-worker /random (JSON array of random Bearer JWTs)
+  if (normalizedSubpath === 'token') {
+    try {
+      const workerBase = String(env?.AUTH_WORKER_URL || DEFAULT_AUTH_WORKER_URL).replace(/\/+$/, '');
+      const headers = {
+        accept: 'application/json',
+        'cache-control': 'no-cache',
+        pragma: 'no-cache',
+      };
+      if (env?.AUTH_WORKER_API_KEY) {
+        headers['x-api-key'] = String(env.AUTH_WORKER_API_KEY).trim();
+      }
+      const tokenRes = await fetch(`${workerBase}/random`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      const bodyText = await tokenRes.text();
+      return new Response(bodyText, {
+        status: tokenRes.status,
+        headers: {
+          'Content-Type': tokenRes.headers.get('content-type') || 'application/json;charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          ...CORS_HEADERS,
+        },
+      });
+    } catch (err) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: String(err?.message || 'Failed to fetch random tokens'),
+        }),
+        {
+          status: 502,
+          headers: {
+            'Content-Type': 'application/json;charset=utf-8',
+            ...CORS_HEADERS,
+          },
+        },
+      );
+    }
+  }
+
   const targetUrl = resolvePenPencilTargetUrl(request.url, explicitSubpath);
   if (!targetUrl) {
     return new Response(
@@ -129,6 +180,10 @@ export async function handlePenPencilProxy(request, env = {}, explicitSubpath = 
       candidateTokens.push(envToken);
     } else {
       const poolTokens = await fetchRandomBearerTokens(env);
+      for (let i = poolTokens.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [poolTokens[i], poolTokens[j]] = [poolTokens[j], poolTokens[i]];
+      }
       for (const t of poolTokens) {
         if (!candidateTokens.includes(t)) candidateTokens.push(t);
       }

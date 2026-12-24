@@ -42,6 +42,8 @@ export async function handleDeltaGetPdfProxy(request) {
       method: 'GET',
       headers: {
         accept: 'application/json, text/plain, */*',
+        Referer: 'https://pw.lrnt.ccwu.cc/',
+        Origin: 'https://pw.lrnt.ccwu.cc',
         'cache-control': 'no-cache',
         pragma: 'no-cache',
       },
