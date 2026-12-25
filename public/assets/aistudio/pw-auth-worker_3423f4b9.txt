@@ -1,0 +1,258 @@
+const CLIENT_ID = "5eb393ee95fab7468a79d189";
+const REFRESH_URL = "https://api.penpencil.co/v3/oauth/refresh-token";
+const REFRESH_BEFORE_MS = 48 * 60 * 60 * 1000;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-cron-secret, x-api-key",
+};
+
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json;charset=utf-8",
+      "Cache-Control": "no-cache, no-store, must-revalidate",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function toEpochMs(val) {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 1e12 ? n * 1000 : n;
+}
+
+function decodeJwtPayload(jwt) {
+  try {
+    const part = String(jwt || "").split(".")[1];
+    if (!part) return null;
+    const padded = part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+// Accepts either full pwlogin /api/verify JSON OR flat { token/access_token, refreshToken/refresh_token, ... }
+function parseVerifyPayload(body) {
+  const rawData = body?.raw?.data || body?.data || {};
+  const rawUser = rawData?.user || body?.user || {};
+  const profile = rawUser?.profileId || {};
+
+  const accessToken = String(
+    body?.access_token || body?.token || rawData?.access_token || rawData?.token || ""
+  ).trim();
+  const refreshToken = String(
+    body?.refresh_token || body?.refreshToken || rawData?.refresh_token || rawData?.refreshToken || ""
+  ).trim();
+
+  const jwtPayload = decodeJwtPayload(accessToken);
+  const jwtUser = jwtPayload?.data || {};
+
+  const id = String(
+    body?.id || rawUser?.id || rawUser?._id || body?.user?.id || jwtUser?._id || ""
+  ).trim();
+
+  const fullName = [rawUser?.firstName, rawUser?.lastName].filter(Boolean).join(" ").trim();
+  const name = String(body?.name || body?.user?.name || fullName || "").trim() || null;
+  const mobile = String(
+    body?.mobile || body?.user?.mobile || rawUser?.primaryNumber || rawUser?.username || jwtUser?.username || ""
+  ).trim() || null;
+  const email = String(body?.email || rawUser?.email || "").trim() || null;
+  const cohortId = String(body?.cohort_id || body?.cohortId || profile?.cohortId || "").trim() || null;
+
+  const expiresIn =
+    toEpochMs(body?.expires_in || rawData?.expires_in) ||
+    toEpochMs(jwtPayload?.exp) ||
+    Date.now() + 7 * 86400 * 1000;
+
+  return { id, name, mobile, email, accessToken, refreshToken, expiresIn, cohortId };
+}
+
+async function refreshSessionRow(env, row) {
+  const res = await fetch(REFRESH_URL, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      authorization: `Bearer ${row.access_token}`,
+      "client-id": CLIENT_ID,
+      "client-type": "WEB",
+      "client-version": "201",
+      origin: "https://www.pw.live",
+      referer: "https://www.pw.live/",
+      randomid: crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      refresh_token: row.refresh_token,
+      client_id: CLIENT_ID,
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+
+  const rawText = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(rawText);
+  } catch {}
+
+  const newAccess = json?.data?.access_token;
+  const newRefresh = json?.data?.refresh_token;
+  const newExpires = toEpochMs(json?.data?.expires_in);
+
+  if (!res.ok || !newAccess || !newRefresh) {
+    const errMsg = `HTTP ${res.status}: ${rawText.slice(0, 300)}`;
+    const nextStatus = res.status === 401 || res.status === 403 ? "expired" : "active";
+    await env.DB.prepare(
+      "UPDATE pw_sessions SET status = ?, last_error = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(nextStatus, errMsg, Date.now(), row.id)
+      .run();
+    return { id: row.id, refreshed: false, error: errMsg };
+  }
+
+  await env.DB.prepare(
+    `UPDATE pw_sessions
+     SET access_token = ?, refresh_token = ?, expires_in = ?, status = 'active', last_error = NULL, updated_at = ?
+     WHERE id = ? AND refresh_token = ?`
+  )
+    .bind(newAccess, newRefresh, newExpires || Date.now() + 7 * 86400 * 1000, Date.now(), row.id, row.refresh_token)
+    .run();
+
+  return { id: row.id, refreshed: true, expires_in: newExpires };
+}
+
+async function refreshExpiringSessions(env, force = false) {
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    `SELECT id, access_token, refresh_token, expires_in
+     FROM pw_sessions
+     WHERE status = 'active' AND refresh_token IS NOT NULL AND refresh_token != ''`
+  ).all();
+
+  const report = [];
+  for (const row of results || []) {
+    const expMs = toEpochMs(row.expires_in);
+    if (!force && expMs && expMs - now > REFRESH_BEFORE_MS) {
+      report.push({ id: row.id, skipped: true, expires_in: expMs });
+      continue;
+    }
+    try {
+      report.push(await refreshSessionRow(env, row));
+    } catch (err) {
+      const msg = String(err?.message || err).slice(0, 300);
+      await env.DB.prepare(
+        "UPDATE pw_sessions SET last_error = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(msg, Date.now(), row.id)
+        .run();
+      report.push({ id: row.id, refreshed: false, error: msg });
+    }
+  }
+  return report;
+}
+
+export default {
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(refreshExpiringSessions(env, false));
+  },
+
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+
+      // Optional API key lock: if you set API_KEY secret in Worker settings, /save & /random require x-api-key
+      if ((path === "/save" || path === "/random") && env.API_KEY) {
+        if (request.headers.get("x-api-key") !== env.API_KEY) {
+          return jsonResponse({ success: false, error: "Unauthorized" }, 401);
+        }
+      }
+
+      // POST /save — saves verify response / tokens into D1
+      if (path === "/save" && request.method === "POST") {
+        const body = await request.json().catch(() => null);
+        if (!body) return jsonResponse({ success: false, error: "Invalid JSON body" }, 400);
+
+        const s = parseVerifyPayload(body);
+        if (!s.id || !s.accessToken || !s.refreshToken) {
+          return jsonResponse(
+            { success: false, error: "Missing required fields: id, access_token/token, refresh_token/refreshToken" },
+            400
+          );
+        }
+
+        await env.DB.prepare(
+          `INSERT INTO pw_sessions
+             (id, name, mobile, email, access_token, refresh_token, expires_in, cohort_id, status, last_error, is_active, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, 1, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = COALESCE(excluded.name, pw_sessions.name),
+             mobile = COALESCE(excluded.mobile, pw_sessions.mobile),
+             email = COALESCE(excluded.email, pw_sessions.email),
+             access_token = excluded.access_token,
+             refresh_token = excluded.refresh_token,
+             expires_in = excluded.expires_in,
+             cohort_id = COALESCE(excluded.cohort_id, pw_sessions.cohort_id),
+             status = 'active',
+             last_error = NULL,
+             is_active = 1,
+             updated_at = excluded.updated_at`
+        )
+          .bind(s.id, s.name, s.mobile, s.email, s.accessToken, s.refreshToken, s.expiresIn, s.cohortId, Date.now())
+          .run();
+
+        return jsonResponse({ success: true, saved: true, id: s.id, expires_in: s.expiresIn });
+      }
+
+      // GET /total — total number of active tokens
+      if (path === "/total") {
+        const row = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM pw_sessions WHERE status = 'active' AND access_token IS NOT NULL AND access_token != ''"
+        ).first();
+        return jsonResponse({ total: Number(row?.total || 0) });
+      }
+
+      // GET /random — randomly 5 active Bearer tokens ONLY
+      if (path === "/random") {
+        const { results } = await env.DB.prepare(
+          `SELECT access_token FROM pw_sessions
+           WHERE status = 'active' AND access_token IS NOT NULL AND access_token != ''
+           ORDER BY RANDOM()
+           LIMIT 5`
+        ).all();
+        const tokens = (results || []).map((r) => r.access_token);
+        return jsonResponse(tokens);
+      }
+
+      // GET /run — protected manual refresh
+      if (path === "/run") {
+        if (!env.CRON_SECRET || request.headers.get("x-cron-secret") !== env.CRON_SECRET) {
+          return jsonResponse({ success: false, error: "Unauthorized" }, 401);
+        }
+        const force = url.searchParams.get("force") === "1";
+        const report = await refreshExpiringSessions(env, force);
+        return jsonResponse({ success: true, report });
+      }
+
+      // GET / — safe session status (no raw tokens)
+      if (path === "/") {
+        const { results } = await env.DB.prepare(
+          "SELECT id, name, mobile, email, expires_in, status, last_error, is_active, updated_at FROM pw_sessions ORDER BY is_active DESC, updated_at DESC"
+        ).all();
+        return jsonResponse({ success: true, sessions: results || [] });
+      }
+
+      return jsonResponse({ success: false, error: "Not found" }, 404);
+    } catch (err) {
+      return jsonResponse({ success: false, error: String(err?.message || err) }, 500);
+    }
+  },
+};
