@@ -1,0 +1,24 @@
+format 
+
+ ip:port:user:pass
+
+
+45.38.107.97:6014:ykvvqite:6iqt6qce186n
+
+38.154.185.97:6370:ykvvqite:6iqt6qce186n
+
+198.46.161.42:5092:ykvvqite:6iqt6qce186n
+
+64.137.10.153:5803:ykvvqite:6iqt6qce186n
+
+104.164.49.38:7693:ykvvqite:6iqt6qce186n
+
+23.26.71.145:5628:ykvvqite:6iqt6qce186n
+
+104.239.107.47:5699:ykvvqite:6iqt6qce186n
+
+23.229.19.94:8689:ykvvqite:6iqt6qce186n
+
+2.57.20.2:6983:ykvvqite:6iqt6qce186n
+
+198.154.89.151:6242:ykvvqite:6iqt6qce186n

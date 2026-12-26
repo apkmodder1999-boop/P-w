@@ -1,10 +1,6 @@
 const PENPENCIL_BASE_URL = 'https://api.penpencil.co';
 const DEFAULT_AUTH_WORKER_URL = 'https://pw-auth-worker.learn-topper.workers.dev';
 
-// Fallback Bearer token if env.PENPENCIL_TOKEN and pw-auth-worker /random are unavailable
-const DEFAULT_PENPENCIL_TOKEN =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7Il9pZCI6IjY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiIsImNvdW50cnlHcm91cCI6IklOIiwib3JnYW5pemF0aW9uIjp7Il9pZCI6IjVlYjM5M2VlOTVmYWI3NDY4YTc5ZDE4OSJ9LCJyb2xlcyI6WyI1YjI3YmQ5NjU4NDJmOTUwYTc3OGM2ZWYiXSwidHlwZSI6IlVTRVIiLCJ1c2VybmFtZSI6IjczNTQ1MDAwMjEifSwiZXhwIjoxNzk4MjA5NDkwLjg2OCwiaWF0IjoxNzk3NjA0NjkwLCJqdGkiOiJiRHhvWDJHTFJiLUpURzd0eVl3cUtnXzY4ZGZlNmEzMDU5MTFhN2Q1OThjODMzZiJ9.45ZbiL-VU9JT7g0k3aw3FI3Ry2O6Yx6uPMrsAAKDCd0';
-
 async function fetchRandomBearerTokens(env = {}) {
   try {
     const workerBase = String(env?.AUTH_WORKER_URL || DEFAULT_AUTH_WORKER_URL).replace(/\/+$/, '');
@@ -187,9 +183,22 @@ export async function handlePenPencilProxy(request, env = {}, explicitSubpath = 
       for (const t of poolTokens) {
         if (!candidateTokens.includes(t)) candidateTokens.push(t);
       }
-      if (!candidateTokens.includes(DEFAULT_PENPENCIL_TOKEN)) {
-        candidateTokens.push(DEFAULT_PENPENCIL_TOKEN);
-      }
+    }
+
+    if (candidateTokens.length === 0) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'No valid Bearer tokens available from /random endpoint',
+        }),
+        {
+          status: 503,
+          headers: {
+            'Content-Type': 'application/json;charset=utf-8',
+            ...CORS_HEADERS,
+          },
+        },
+      );
     }
 
     const method = (request.method || 'GET').toUpperCase();
